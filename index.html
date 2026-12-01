@@ -989,7 +989,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     sim.setExtraParts = function (list) { return setExtraParts(sim, list); };
     sim.setSingulator = function (o) { const old = sim.sing; sim.sing = singFrame(sim, o); if (sim.sing && old) { sim.sing.hits = old.hits; sim.sing.Fpk = old.Fpk; } sim.singOpts = o ? Object.assign({}, o) : null; return sim.sing; };
     if (opts.singulator) sim.setSingulator(opts.singulator);
-    sim.step = function (nsteps) { for (let i = 0; i < nsteps; i++) { stepOnce(sim); if (sim.dustFx && sim.t - (sim._dU ?? -1) >= DUST_DT) { dustUpdate(sim); sim._dU = sim.t; } } };
+    sim.step = function (nsteps) { for (let i = 0; i < nsteps; i++) { stepOnce(sim); if (sim.onStep) sim.onStep(sim); if (sim.dustFx && sim.t - (sim._dU ?? -1) >= DUST_DT) { dustUpdate(sim); sim._dU = sim.t; } } };
     sim.beltSpeed = () => P.rpm * TAU / 60 * P.driveRadius;
     sim.nipGap = function () {
       const tb = tables; let mxb = 0; for (let j = 0; j < tb.nth; j++) for (let i = 0; i < tb.nu; i++) mxb = Math.max(mxb, tb.Bp[j * tb.nu + i] - Rb);
@@ -2244,7 +2244,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
       // v is measured off the tilted back plate: a pill falling straight down from the nip loses ~0.47 mm of v per mm of u,
       // so the window's lower edge follows that fall line (else big pills, which must fall further to clear the line, were 'lost')
       if (B.exitT[i] < 0 && u - sim.U0 < -(sim.Rb + P.thickness + T.brad + 2e-3) && x > -2e-3 && x < 25e-3 + sim.XB && v > -2e-3 + 0.47 * Math.min(0, u - sim.U0 + sim.Rb + P.thickness) && v < sim.W + 3e-3) {
-        B.exitT[i] = sim.t; sim.stats.exits.push({ t: sim.t, id: B.id[i], x }); sim.stats.dispensed++;
+        B.exitT[i] = sim.t; sim.stats.exits.push({ t: sim.t, id: B.id[i], x }); sim.stats.dispensed++; if (sim.onExit) sim.onExit(sim, i);   // host hook (e.g. the nurse console's downstream reject/allow diverter)
       }
       if (sim.xp && B.exitT[i] >= 0 && B.pz[i] < -6e-3) { const H = B.hole || (B.hole = new Int8Array(B.alive.length)); if (!H[i]) H[i] = B.px[i] > 5e-3 && B.px[i] < 40e-3 && B.py[i] > -2e-3 && B.py[i] < 40e-3 ? 1 : 2; }   // with downstream parts: where it crossed the gate plane decides delivered / escaped
       const bx = sim.box;
@@ -2302,6 +2302,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     sim.addPills(S.count);
     buildPillMesh();
     stats.reset();
+    if (window.__FFonSim) try { window.__FFonSim(sim); } catch (e) { console.error(e); }   // host hook: the nurse console attaches its diverter to every new running sim
   }
   // display-only dust collision grid of the hardware (rebuildGLParts drops it; rebuilt lazily)
   function dustGridUp() { if (sim && !sim.dustGrid && typeof dustStaticTris !== 'undefined' && dustStaticTris) sim.dustGrid = dustStaticTris.grid || (dustStaticTris.grid = FFx.triGrid(dustStaticTris.tris, 6e-3, 4e-3)); }
@@ -3447,7 +3448,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     if (n === 1) { const q = BANK.q; BANK.q = []; for (const c of q) if (c.k === 0) feedReq(c.n); }   // one dispenser: bankStep no longer runs, so its calls go straight to it
     else BANK.q = BANK.q.filter(c => c.k < n);
     S.bank = bankSave(); bankUI(); fitAll(); }
-  function bankSave() { return { n: BANK.n, cols: BANK.cols, pitchX: BANK.pitchX, pitchY: BANK.pitchY, cur: BANK.cur, units: BANK.units.slice(0, 32).map((u, k) => ({ med: u.med, pill: k === BANK.cur ? S.pill : u.pill, count: k === BANK.cur ? S.count : u.count, dustL: u.dustL || null, snap: k === BANK.cur ? (sim ? snapPills(sim) : null) : u.snap, soft: k === BANK.cur ? softGet() : (u.soft || null) })) }; }   // every dispenser ever set up (all 32), so shrinking the bank and growing it back loses nothing
+  function bankSave() { return { n: BANK.n, cols: BANK.cols, pitchX: BANK.pitchX, pitchY: BANK.pitchY, cur: BANK.cur, units: BANK.units.slice(0, 32).map((u, k) => ({ med: u.med, rx: u.rx || null, pill: k === BANK.cur ? S.pill : u.pill, count: k === BANK.cur ? S.count : u.count, dustL: u.dustL || null, snap: k === BANK.cur ? (sim ? snapPills(sim) : null) : u.snap, soft: k === BANK.cur ? softGet() : (u.soft || null) })) }; }   // every dispenser ever set up (all 32), so shrinking the bank and growing it back loses nothing
   let settleJob = null;   // background settling of an idle dispenser's first load (settleStep)
   function bankLoad(b) { if (!b) return; BANK.q = []; settleJob = null; BANK.cols = b.cols || 8; BANK.pitchX = b.pitchX || 50; BANK.pitchY = b.pitchY || 110; BANK.units = (b.units || []).map((u, k) => Object.assign(newUnit(k), u)); BANK.n = Math.max(1, Math.min(32, b.n || BANK.units.length || 1)); while (BANK.units.length < BANK.n) BANK.units.push(newUnit(BANK.units.length));
     BANK.cur = Math.min(b.cur || 0, BANK.n - 1); const u = BANK.units[BANK.cur]; S.pill = JSON.parse(JSON.stringify(u.pill)); S.count = u.count; if (u.soft) { softApply(u.soft); if (window.FFLogic) setTimeout(() => FFLogic.load(JSON.parse(JSON.stringify(u.soft.logic || FFLogic.save()))), 0); } }
@@ -3819,7 +3820,8 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   $('vibDir').onchange = e => { S.vib.axis = e.target.value; applyVib(); };
 
   // test hooks
-  window.__FF = { get sim() { return sim; }, ctS: () => ctS(), applyCtrl: () => applyCtrl(), syncCtrlUI: () => syncCtrlUI(), feedReq: n => feedReq(n), S, cam, setPreset, frame, step: n => sim.step(n), render, BANK, setBankN, beltMesh, get idleBelt() { return idleBelt; }, get dustGL() { return dustGL; } };
+  window.__FF = { applySetup: o => applySetup(o), checkSetup: o => checkSetup(o), snapshot: () => { S.bank = bankSave(); return JSON.parse(JSON.stringify(setupObj())); }, bankSave: () => JSON.parse(JSON.stringify(bankSave())), bankCall: (k, n) => bankCall(k, n), bankBusy: () => bankBusy(), activate: k => activate(k), pillsLeft: k => pillsLeft(k), pillLabel: p => pillLabel(p), mergePill: (a, b) => mergePill(a, b), toast: m => toast(m), fitAll: () => fitAll(), get paused() { return !!S.paused; }, get BANKq() { return BANK.q; }, clearQueue: () => { BANK.q = []; },
+    get sim() { return sim; }, ctS: () => ctS(), applyCtrl: () => applyCtrl(), syncCtrlUI: () => syncCtrlUI(), feedReq: n => feedReq(n), S, cam, setPreset, frame, step: n => sim.step(n), render, BANK, setBankN, beltMesh, get idleBelt() { return idleBelt; }, get dustGL() { return dustGL; } };
 
   newSim(); syncUI(); applyFoam(); applyParams(); applyTex();
   $('camShape').value = 'round'; applyCamProfile(new Array(72).fill(7.0), 'Round drive wheel (r 7.0 mm, no lobes) — default');   // default drive: round wheel
@@ -4569,5 +4571,737 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
   attach();
 })();
 
+</script>
+<script id="ffNurse">/* ============================================================ FoamFeed — Nurse console (network sim)
+   One patient = one machine = one setup (save.json, bank of up to 32 dispensers = that patient's meds).
+   - Directory: a deterministic fake network of up to 2 M simulated patients (typed arrays), searched by name / street /
+     city / ZIP / machine ID. Several patients can share an address (couples, senior apartments); each has their own machine.
+   - Each patient has a doctor's prescription. On connect the machine's dispensers are checked against it; a dispenser
+     whose medication or pill does not match the prescription is locked out of the dose.
+   - Witnessed dose: pills are released ONE AT A TIME. Every pill leaving the singulator falls onto a reject/allow
+     DIVERTER that rests in REJECT (spring return: also REJECT on power loss). The machine swings it to ALLOW only when
+     its own sensors report a clean single for the current request; anything else goes to the reject bin and the
+     machine retries. A camera looks down into the patient's dish and photographs what actually arrived.
+   - Patient camera (nurse sees patient) and nurse camera (patient sees nurse) are simulated tiles.
+   - Every dose session writes a hash-chained record ON THE MACHINE after each event (survives connection or power loss,
+     downloadable / verifiable later) and a copy to the network log while the connection is up.
+   The engineer's own setup is stashed on entry and put back on exit. */
+(() => {
+  'use strict';
+  const FF = window.__FF; if (!FF) return;
+  const $ = id => document.getElementById(id);
+  const esc = x => String(x ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  const clone = o => JSON.parse(JSON.stringify(o));
+  const fmt = n => n.toLocaleString('en-US');
+  const pillDesc = p => !p ? '' : p.shape === 'tablet' ? `round tablet ${p.W} mm` : p.shape === 'sphere' ? `bead ${p.W} mm` : p.shape === 'capsule' ? `${p.mat === 'gelcap' ? 'capsule' : 'oblong tablet'} ${p.L}×${p.W} mm` : `${p.mat === 'softgel' ? 'softgel' : 'oval tablet'} ${p.L}×${p.W} mm`;
+
+  /* ---------------------------------------------------------------- fake directory (deterministic) */
+  const FIRST = ['Margaret', 'Dorothy', 'Helen', 'Betty', 'Ruth', 'Shirley', 'Barbara', 'Patricia', 'Joan', 'Carol', 'Mary', 'Frances', 'Virginia', 'Evelyn', 'Jean', 'Doris', 'Lois', 'Marilyn', 'Phyllis', 'Nancy', 'Janet', 'Judith', 'Sandra', 'Linda', 'Gloria', 'Norma', 'Rose', 'Alice', 'Joyce', 'Martha', 'Peggy', 'Anna', 'Elaine', 'Gladys', 'Irene', 'Louise', 'Marie', 'Beverly', 'Lillian', 'Edna', 'Rita', 'Hazel', 'Wanda', 'Yolanda', 'Mei', 'Rosa', 'Esther', 'Carmen',
+    'Robert', 'James', 'John', 'William', 'Richard', 'Charles', 'Donald', 'George', 'Thomas', 'Joseph', 'Kenneth', 'Edward', 'Paul', 'Raymond', 'Frank', 'Harold', 'Walter', 'Jack', 'Ronald', 'Gerald', 'Eugene', 'Carl', 'Ralph', 'Arthur', 'Roy', 'Earl', 'Howard', 'Fred', 'Henry', 'Albert', 'Lawrence', 'Jerry', 'Billy', 'Wayne', 'Melvin', 'Leon', 'Curtis', 'Willie', 'Luis', 'Hiroshi', 'Samuel', 'Herbert', 'Clarence', 'Vernon', 'Leroy', 'Francis'];
+  const NF = 48;   // FIRST[0..47] female, rest male
+  const LAST = ['Smith', 'Johnson', 'Williams', 'Brown', 'Jones', 'Garcia', 'Miller', 'Davis', 'Rodriguez', 'Martinez', 'Hernandez', 'Lopez', 'Wilson', 'Anderson', 'Thomas', 'Taylor', 'Moore', 'Jackson', 'Martin', 'Lee', 'Perez', 'Thompson', 'White', 'Harris', 'Sanchez', 'Clark', 'Ramirez', 'Lewis', 'Robinson', 'Walker', 'Young', 'Allen', 'King', 'Wright', 'Scott', 'Torres', 'Nguyen', 'Hill', 'Flores', 'Green', 'Adams', 'Nelson', 'Baker', 'Hall', 'Rivera', 'Campbell', 'Mitchell', 'Carter', 'Roberts', 'Gomez', 'Phillips', 'Evans', 'Turner', 'Diaz', 'Parker', 'Cruz', 'Edwards', 'Collins', 'Reyes', 'Stewart', 'Morris', 'Morales', 'Murphy', 'Cook', 'Rogers', 'Gutierrez', 'Ortiz', 'Morgan', 'Cooper', 'Peterson', 'Bailey', 'Reed', 'Kelly', 'Howard', 'Ramos', 'Kim', 'Cox', 'Ward', 'Richardson', 'Watson', 'Brooks', 'Chavez', 'Wood', 'James', 'Bennett', 'Gray', 'Mendoza', 'Ruiz', 'Hughes', 'Price', 'Alvarez', 'Castillo', 'Sanders', 'Patel', 'Myers', 'Long', 'Ross', 'Foster', 'Jimenez', 'Powell', 'Jenkins', 'Perry', 'Russell', 'Sullivan', 'Bell', 'Coleman', 'Butler', 'Henderson', 'Barnes', 'Gonzales', 'Fisher', 'Vasquez', 'Simmons', 'Romero', 'Jordan', 'Patterson', 'Alexander', 'Hamilton', 'Graham', 'Reynolds', 'Griffin', 'Wallace', 'Moreno', 'West', 'Cole', 'Hayes', 'Bryant', 'Herrera', 'Gibson', 'Ellis', 'Tran', 'Medina', 'Aguilar', 'Stevens', 'Murray', 'Ford', 'Castro', 'Marshall', 'Owens', 'Harrison', 'Fernandez', 'McDonald', 'Woods', 'Washington', 'Kennedy', 'Wells', 'Vargas', 'Henry', 'Chen', 'Freeman', 'Webb', 'Tucker'];
+  const STREET = ['Oak', 'Maple', 'Cedar', 'Pine', 'Elm', 'Willow', 'Birch', 'Walnut', 'Chestnut', 'Hickory', 'Dogwood', 'Magnolia', 'Laurel', 'Holly', 'Juniper', 'Sycamore', 'Poplar', 'Spruce', 'Aspen', 'Cherry', 'Main', 'Church', 'Mill', 'Spring', 'River', 'Lake', 'Park', 'Hill', 'Ridge', 'Valley', 'Meadow', 'Forest', 'Highland', 'Sunset', 'Lincoln', 'Washington', 'Jefferson', 'Madison', 'Monroe', 'Franklin', 'Jackson', 'Adams', 'Hamilton', 'Lee', 'Wilson', 'Grant', 'Taylor', 'Union', 'Liberty', 'Prospect', 'Pleasant', 'Fairview', 'Riverside', 'Lakeview', 'Hillcrest', 'Woodland', 'Brookside', 'Kingston', 'Arlington', 'Fairfax', 'Columbia', 'Potomac', 'Shenandoah', 'Rappahannock', 'Chesapeake', 'Blue Ridge', 'Old Mill', 'Stonewall', 'Mount Vernon', 'Braddock', 'Glebe', 'Little River', 'Ox', 'Lee Jackson', 'Gallows', 'Chain Bridge', 'Cameron', 'King', 'Queen', 'Prince', 'Duke', 'Royal', 'Pitt', 'Wolfe', 'Wythe', 'Henry', 'Patrick', 'Fayette', 'Sterling', 'Dover', 'Belmont', 'Ashby', 'Tyler', 'Polk', 'Pierce', 'Hayes', 'Garfield', 'Harding', 'Roosevelt', 'Kennedy', 'Truman', 'Eisenhower', 'Hoover', 'Coolidge', 'Bluebell', 'Primrose', 'Larkspur', 'Foxglove', 'Heather', 'Clover', 'Sassafras', 'Persimmon', 'Mulberry', 'Locust', 'Beech', 'Hemlock', 'Tulip', 'Redbud', 'Briar', 'Thistle', 'Quail', 'Cardinal', 'Bluebird', 'Wren', 'Heron', 'Falcon', 'Eagle', 'Hawk', 'Fox', 'Deer', 'Bear', 'Otter'];
+  const STYPE = ['St', 'Ave', 'Rd', 'Dr', 'Ln', 'Ct', 'Way', 'Pl', 'Blvd', 'Cir', 'Ter', 'Pike'];
+  const CITY = [['Fairfax', 'VA', '22030'], ['Arlington', 'VA', '22201'], ['Alexandria', 'VA', '22301'], ['Falls Church', 'VA', '22046'], ['Vienna', 'VA', '22180'], ['Reston', 'VA', '20190'], ['Herndon', 'VA', '20170'], ['Annandale', 'VA', '22003'], ['Springfield', 'VA', '22150'], ['Burke', 'VA', '22015'], ['Centreville', 'VA', '20120'], ['Chantilly', 'VA', '20151'], ['Manassas', 'VA', '20110'], ['Woodbridge', 'VA', '22191'], ['Leesburg', 'VA', '20175'], ['Ashburn', 'VA', '20147'], ['Sterling', 'VA', '20164'], ['McLean', 'VA', '22101'], ['Fredericksburg', 'VA', '22401'], ['Richmond', 'VA', '23220'], ['Charlottesville', 'VA', '22902'], ['Winchester', 'VA', '22601'], ['Norfolk', 'VA', '23510'], ['Roanoke', 'VA', '24011'],
+    ['Washington', 'DC', '20001'], ['Washington', 'DC', '20016'], ['Washington', 'DC', '20020'], ['Bethesda', 'MD', '20814'], ['Silver Spring', 'MD', '20910'], ['Rockville', 'MD', '20850'], ['Gaithersburg', 'MD', '20877'], ['Bowie', 'MD', '20715'], ['Laurel', 'MD', '20707'], ['Hyattsville', 'MD', '20781'], ['College Park', 'MD', '20740'], ['Frederick', 'MD', '21701'], ['Columbia', 'MD', '21044'], ['Baltimore', 'MD', '21201'], ['Annapolis', 'MD', '21401'], ['Waldorf', 'MD', '20601']];
+  const FAC = ['Senior Apartments', 'Senior Living', 'Retirement Residences', 'Assisted Living', 'Manor Apartments', 'Commons'];
+
+  /* Meds: typical generic sizes, approximate. shape: tablet (round, W = diameter), capsule (oblong / hard capsule, L × W),
+     ellipsoid (oval tablet or softgel, L × W × T). mat: pressed | coated | gelcap | softgel (dust model). */
+  const MEDS = [
+    ['Lisinopril 10 mg', '1 tablet daily', 1, { shape: 'tablet', W: 7, T: 3, density: 1300 }],
+    ['Amlodipine 5 mg', '1 tablet daily', 1, { shape: 'tablet', W: 8, T: 3, density: 1300 }],
+    ['Metformin 500 mg', '1 tablet twice daily', 1, { shape: 'capsule', L: 15, W: 7.5, density: 1300 }],
+    ['Atorvastatin 20 mg', '1 tablet at bedtime', 1, { shape: 'ellipsoid', L: 11, W: 6, T: 4.5, density: 1250, mat: 'coated' }],
+    ['Levothyroxine 50 mcg', '1 tablet every morning', 1, { shape: 'tablet', W: 7, T: 2.6, density: 1300 }],
+    ['Metoprolol 25 mg', '1 tablet twice daily', 1, { shape: 'tablet', W: 6.4, T: 3, density: 1300 }],
+    ['Omeprazole 20 mg', '1 capsule before breakfast', 1, { shape: 'capsule', L: 17.5, W: 6.3, density: 1050, mat: 'gelcap' }],
+    ['Gabapentin 300 mg', '1 capsule three times daily', 1, { shape: 'capsule', L: 19.4, W: 6.9, density: 1050, mat: 'gelcap' }],
+    ['Losartan 50 mg', '1 tablet daily', 1, { shape: 'ellipsoid', L: 11, W: 6, T: 4.5, density: 1250, mat: 'coated' }],
+    ['Furosemide 40 mg', '1 tablet every morning', 1, { shape: 'tablet', W: 8, T: 3, density: 1300 }],
+    ['Aspirin EC 81 mg', '1 tablet daily', 1, { shape: 'tablet', W: 6.4, T: 3, density: 1250, mat: 'coated' }],
+    ['Donepezil 10 mg', '1 tablet at bedtime', 1, { shape: 'tablet', W: 8.5, T: 4, density: 1250, mat: 'coated' }],
+    ['Sertraline 50 mg', '1 tablet daily', 1, { shape: 'capsule', L: 10.5, W: 5, density: 1250, mat: 'coated' }],
+    ['Vitamin D3 1000 IU', '2 softgels daily', 2, { shape: 'ellipsoid', L: 10, W: 6, T: 6, density: 1100, mat: 'softgel' }],
+    ['Docusate 100 mg', '1 softgel twice daily', 1, { shape: 'ellipsoid', L: 12, W: 7, T: 6, density: 1100, mat: 'softgel' }],
+    ['Warfarin 5 mg', '1 tablet daily (per INR)', 1, { shape: 'tablet', W: 7.5, T: 3, density: 1300 }],
+    ['Hydrochlorothiazide 25 mg', '1 tablet daily', 1, { shape: 'tablet', W: 6.5, T: 2.5, density: 1300 }],
+    ['Carvedilol 12.5 mg', '1 tablet twice daily', 1, { shape: 'ellipsoid', L: 10, W: 5, T: 4, density: 1250, mat: 'coated' }],
+    ['Tamsulosin 0.4 mg', '1 capsule daily', 1, { shape: 'capsule', L: 15.9, W: 5.8, density: 1050, mat: 'gelcap' }],
+    ['Potassium Cl ER 20 mEq', '1 tablet daily', 1, { shape: 'capsule', L: 19, W: 8.5, density: 1400, mat: 'coated' }]];
+
+  // PRNG + hash (deterministic per seed / patient)
+  function rngOf(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+  const hash2 = (a, b) => { let h = Math.imul(a ^ 0x9E3779B9, 0x85EBCA6B) ^ Math.imul(b + 0x632BE59B, 0xC2B2AE35); h ^= h >>> 13; h = Math.imul(h, 0x27D4EB2F); return (h ^ (h >>> 16)) >>> 0; };
+
+  // machine IDs: a bijection of the patient index onto 7 base-36 characters, so 'FF-K3P9Q2A' -> patient in O(1)
+  const IDM = 78364164096n, IDA = 1000003n, IDB = 3141592653n;   // M = 36^7; A coprime with M (not divisible by 2 or 3)
+  const IDAinv = (() => { let [r0, r1, s0, s1] = [IDA, IDM, 1n, 0n]; while (r1) { const q = r0 / r1; [r0, r1] = [r1, r0 - q * r1]; [s0, s1] = [s1, s0 - q * s1]; } return ((s0 % IDM) + IDM) % IDM; })();
+  const machineId = i => 'FF-' + ((BigInt(i) * IDA + IDB) % IDM).toString(36).toUpperCase().padStart(7, '0');
+  const idToIndex = s => { const m = /^FF-?([0-9A-Z]{7})$/i.exec(s.trim()); if (!m) return -1; let v = 0n; for (const ch of m[1].toLowerCase()) v = v * 36n + BigInt(parseInt(ch, 36)); return Number((((v - IDB) % IDM + IDM) % IDM) * IDAinv % IDM); };
+
+  let DIR = null;   // { N, seed, hh: {num, street, stype, city, kind, fac, first, size}, p: {hh, first, last, dob, apt} }
+  function buildDir(N, seed) {
+    const t0 = performance.now(), R = rngOf(seed);
+    const pHh = new Uint32Array(N), pF = new Uint16Array(N), pL = new Uint16Array(N), pDob = new Uint16Array(N), pApt = new Uint16Array(N);
+    const cap = Math.ceil(N * 0.75) + 64; let H = 0;
+    let hNum = new Uint16Array(cap), hSt = new Uint16Array(cap), hTy = new Uint8Array(cap), hCity = new Uint8Array(cap), hKind = new Uint8Array(cap), hFac = new Uint8Array(cap), hFirst = new Uint32Array(cap), hSize = new Uint16Array(cap);
+    const dobOf = () => { const age = 62 + Math.floor(Math.pow(R(), 1.6) * 37); return Math.max(0, Math.min(65535, Math.round((2026 - age - 1925) * 365.25 + R() * 365))); };
+    let i = 0;
+    while (i < N) {
+      const h = H++, r = R(), fac = r < 0.012;   // ~1 % of addresses are senior apartment buildings (6–40 machines)
+      let size = fac ? 6 + Math.floor(R() * 35) : (r < 0.66 ? 1 : r < 0.95 ? 2 : r < 0.99 ? 3 : 4);
+      size = Math.min(size, N - i);
+      hNum[h] = fac ? 100 + Math.floor(R() * 9900) : 1 + Math.floor(Math.pow(R(), 1.4) * 19999); hSt[h] = Math.floor(R() * STREET.length); hTy[h] = Math.floor(R() * STYPE.length); hCity[h] = Math.floor(R() * CITY.length);
+      hKind[h] = fac ? 1 : 0; hFac[h] = Math.floor(R() * FAC.length); hFirst[h] = i; hSize[h] = size;
+      const ln = Math.floor(R() * LAST.length), floorBase = 1 + Math.floor(R() * 3);
+      for (let k = 0; k < size; k++, i++) {
+        pHh[i] = h; pDob[i] = dobOf();
+        // households: mostly one surname, alternate sexes; apartment residents: their own surname and apartment
+        pL[i] = fac || (k > 0 && R() < 0.15) ? Math.floor(R() * LAST.length) : ln;
+        const female = size > 1 && !fac ? (k % 2 === 0) === (R() < 0.6) : R() < 0.58;
+        pF[i] = female ? Math.floor(R() * NF) : NF + Math.floor(R() * (FIRST.length - NF));
+        pApt[i] = fac ? (floorBase + Math.floor(k / 8)) * 100 + 1 + (k % 8) : 0;
+      }
+    }
+    const sl = a => a.slice(0, H);
+    DIR = { N, seed, H, ms: performance.now() - t0, hh: { num: sl(hNum), street: sl(hSt), stype: sl(hTy), city: sl(hCity), kind: sl(hKind), fac: sl(hFac), first: sl(hFirst), size: sl(hSize) }, p: { hh: pHh, first: pF, last: pL, dob: pDob, apt: pApt } };
+    hNum = hSt = hTy = hCity = hKind = hFac = hFirst = hSize = null;
+    return DIR;
+  }
+  const streetOf = h => `${DIR.hh.num[h]} ${STREET[DIR.hh.street[h]]} ${STYPE[DIR.hh.stype[h]]}`;
+  const cityOf = h => { const c = CITY[DIR.hh.city[h]]; return `${c[0]}, ${c[1]} ${c[2]}`; };
+  const facName = h => DIR.hh.kind[h] ? `${STREET[DIR.hh.street[h]]} ${FAC[DIR.hh.fac[h]]}` : '';
+  const addrOf = h => (DIR.hh.kind[h] ? facName(h) + ' · ' : '') + streetOf(h) + ', ' + cityOf(h);
+  function patient(i) {
+    const P = DIR.p, h = P.hh[i], d = new Date(Date.UTC(1925, 0, 1) + P.dob[i] * 864e5), now = new Date();
+    let age = now.getFullYear() - d.getUTCFullYear(); if (now.getMonth() < d.getUTCMonth() || (now.getMonth() === d.getUTCMonth() && now.getDate() < d.getUTCDate())) age--;
+    return { i, h, name: `${FIRST[P.first[i]]} ${LAST[P.last[i]]}`, first: FIRST[P.first[i]], last: LAST[P.last[i]], dob: `${String(d.getUTCMonth() + 1).padStart(2, '0')}/${String(d.getUTCDate()).padStart(2, '0')}/${d.getUTCFullYear()}`, age,
+      apt: P.apt[i], addr: addrOf(h), street: streetOf(h) + (P.apt[i] ? `, Apt ${P.apt[i]}` : ''), city: cityOf(h), fac: facName(h), id: machineId(i) };
+  }
+  function medsOf(i) {   // the patient's prescriptions, deterministic: 2–7 meds, 8–20 pills loaded per dispenser
+    const R = rngOf(hash2(DIR.seed, i)), n = 2 + Math.floor(Math.pow(R(), 1.3) * 6), pool = MEDS.map((m, k) => k), out = [];
+    for (let k = 0; k < n; k++) { const j = Math.floor(R() * pool.length), m = MEDS[pool.splice(j, 1)[0]]; out.push({ med: m[0], sig: m[1], dose: m[2], pill: Object.assign({ edge: 0.8 }, m[3]), count: 8 + Math.floor(R() * 13) }); }
+    return out;
+  }
+  /* search: every word must match a first name, last name, street, city, state, ZIP or house / apartment number
+     (prefix match); a machine ID jumps straight to its patient */
+  function search(q, limit = 300) {
+    const t0 = performance.now(), toks = q.toLowerCase().replace(/[,#.]/g, ' ').split(/\s+/).filter(Boolean);
+    if (!toks.length) return { ids: [], total: 0, ms: 0 };
+    const idTok = toks.find(t => /^ff-?[0-9a-z]{7}$/.test(t));
+    if (idTok) { const i = idToIndex(idTok); return { ids: i >= 0 && i < DIR.N ? [i] : [], total: i >= 0 && i < DIR.N ? 1 : 0, ms: performance.now() - t0 }; }
+    const mask = (list, t, f) => { const m = new Uint8Array(list.length); list.forEach((x, k) => { if (f(x, t)) m[k] = 1; }); return m; };
+    const words = (s, t) => s.toLowerCase().split(/[\s-]+/).some(w => w.startsWith(t)) || s.toLowerCase().startsWith(t);
+    const T = toks.map(t => { const num = /^\d+$/.test(t) ? +t : -1;
+      return { num, f: mask(FIRST, t, (x, t) => x.toLowerCase().startsWith(t)), l: mask(LAST, t, (x, t) => x.toLowerCase().startsWith(t)), s: mask(STREET, t, words), ty: mask(STYPE, t, (x, t) => x.toLowerCase() === t),
+        c: mask(CITY, t, (x, t) => words(x[0], t) || x[1].toLowerCase() === t || (num >= 0 && x[2].startsWith(t))), fa: mask(FAC, t, words) }; });
+    const P = DIR.p, Hh = DIR.hh, ids = []; let total = 0;
+    for (let i = 0; i < DIR.N; i++) {
+      const h = P.hh[i]; let ok = true;
+      for (const m of T) {
+        if (m.f[P.first[i]] || m.l[P.last[i]] || m.s[Hh.street[h]] || m.ty[Hh.stype[h]] || m.c[Hh.city[h]] || (Hh.kind[h] && m.fa[Hh.fac[h]]) || (m.num >= 0 && (Hh.num[h] === m.num || P.apt[i] === m.num))) continue;
+        ok = false; break;
+      }
+      if (ok) { total++; if (ids.length < limit) ids.push(i); }
+    }
+    return { ids, total, ms: performance.now() - t0 };
+  }
+
+
+  /* ---------------------------------------------------------------- prescriptions */
+  const COLOR = { 'Lisinopril 10 mg': ['pink', '#f2b8c6'], 'Amlodipine 5 mg': ['white', '#f4f4f0'], 'Metformin 500 mg': ['white', '#f4f4f0'], 'Atorvastatin 20 mg': ['white', '#eef0f4'], 'Levothyroxine 50 mcg': ['white', '#f7f7f2'],
+    'Metoprolol 25 mg': ['white', '#f4f4f0'], 'Omeprazole 20 mg': ['purple', '#9b7fc8'], 'Gabapentin 300 mg': ['yellow', '#f3dd7a'], 'Losartan 50 mg': ['green', '#8fcf9a'], 'Furosemide 40 mg': ['white', '#f4f4f0'],
+    'Aspirin EC 81 mg': ['orange', '#f2a65a'], 'Donepezil 10 mg': ['yellow', '#f3e08a'], 'Sertraline 50 mg': ['blue', '#8fb4e8'], 'Vitamin D3 1000 IU': ['clear yellow', '#f2d35b'], 'Docusate 100 mg': ['red', '#d9534f'],
+    'Warfarin 5 mg': ['peach', '#f6c49a'], 'Hydrochlorothiazide 25 mg': ['orange', '#f0a050'], 'Carvedilol 12.5 mg': ['white', '#f4f4f0'], 'Tamsulosin 0.4 mg': ['green/orange', '#7fbf8a'], 'Potassium Cl ER 20 mEq': ['white', '#efefe8'] };
+  const DOCS = ['Dr. Anita Rao, MD', 'Dr. Michael Chen, MD', 'Dr. Laura Bennett, DO', 'Dr. Samuel Okafor, MD', 'Dr. Priya Shah, MD', 'Dr. Thomas Greene, MD', 'Dr. Elena Morales, NP', 'Dr. David Kim, MD'];
+  const normMed = s => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  function rxGen(i) {   // the doctor's prescription for patient i (the generated machine is filled from it)
+    const R = rngOf(hash2(DIR.seed ^ 0x5bd1e995, i)), doc = DOCS[Math.floor(R() * DOCS.length)];
+    return medsOf(i).map((m, k) => { const w = new Date(Date.now() - (5 + Math.floor(R() * 170)) * 864e5), per = /three/.test(m.sig) ? 3 : /twice/.test(m.sig) ? 2 : 1, c = COLOR[m.med] || ['white', '#f4f4f0'];
+      return { rxNo: 'RX' + String(1000000 + Math.floor(R() * 8999999)), med: m.med, sig: m.sig, dose: m.dose, qty: 30 * per * m.dose, refills: Math.floor(R() * 6), written: w.toLocaleDateString('en-US'), prescriber: doc,
+        pill: m.pill, color: c[0], rgb: c[1] }; });
+  }
+  function rxFromBank(bank, fileName) {   // "doctor writes the meds in an attached file" (simulation shortcut)
+    return (bank && bank.units || []).slice(0, bank.n || 1).map((u, k) => ({ rxNo: 'RX-F' + (k + 1), med: u.med, sig: 'as directed', dose: 1, qty: 30, refills: 0, written: new Date().toLocaleDateString('en-US'),
+      prescriber: `from ${fileName}`, pill: { shape: u.pill.shape, L: u.pill.L, W: u.pill.W, T: u.pill.T, mat: u.pill.mat }, color: 'white', rgb: '#f4f4f0' }));
+  }
+  const near = (a, b) => a == null || b == null || Math.abs(a - b) <= 0.3;
+  function pillMatch(p, q) { if (!p || !q) return false; const L1 = p.shape === 'tablet' || p.shape === 'sphere' ? p.W : p.L, L2 = q.shape === 'tablet' || q.shape === 'sphere' ? q.W : q.L; return p.shape === q.shape && near(p.W, q.W) && near(L1, L2); }
+  function rxCheck(rx) {   // machine dispensers vs prescription
+    const B = FF.BANK, units = [], used = new Set();
+    for (let k = 0; k < B.n; k++) { const u = B.units[k], pill = k === B.cur ? FF.S.pill : u.pill, j = rx.findIndex(r => normMed(r.med) === normMed(u.med));
+      let st = 'ok', why = '';
+      if (j < 0) { st = 'norx'; why = 'not on the prescription'; } else { used.add(j); if (!pillMatch(pill, rx[j].pill)) { st = 'pill'; why = `loaded pill (${pillDesc(pill)}) does not match the prescribed ${pillDesc(rx[j].pill)}`; } }
+      units.push({ k, med: u.med, pill, rx: j >= 0 ? rx[j] : null, st, why, left: FF.pillsLeft(k) }); }
+    return { units, missing: rx.filter((r, j) => !used.has(j)) };
+  }
+
+  /* ---------------------------------------------------------------- storage: machine state, machine records, network log */
+  const NET_KEY = 'ffNet1', FILES_KEY = 'ffNetFiles1', NURSE_KEY = 'ffNurseId1';
+  const cfg = Object.assign({ N: 1000000, seed: 1, base: 'default' }, (() => { try { return JSON.parse(localStorage.getItem(NET_KEY)) || {}; } catch (e) { return {}; } })());
+  const saveCfg = () => { try { localStorage.setItem(NET_KEY, JSON.stringify(cfg)); } catch (e) {} };
+  let files = (() => { try { return JSON.parse(localStorage.getItem(FILES_KEY)) || {}; } catch (e) { return {}; } })();
+  const saveFiles = () => { try { localStorage.setItem(FILES_KEY, JSON.stringify(files)); } catch (e) {} };
+  let nurseId = (() => { try { return localStorage.getItem(NURSE_KEY) || ''; } catch (e) { return ''; } })();
+  const mkey = i => `${cfg.seed}:${i}`;
+  let dbP = null;
+  const db = () => dbP || (dbP = new Promise((res, rej) => { if (!window.indexedDB) return rej(new Error('this browser has no IndexedDB'));
+    const r = indexedDB.open('foamfeed-net', 2); r.onupgradeneeded = () => { for (const s of ['m', 'mrec', 'srec']) if (!r.result.objectStoreNames.contains(s)) r.result.createObjectStore(s); }; r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }));
+  const dbOp = (store, mode, fn) => db().then(d => new Promise((res, rej) => { const tx = d.transaction(store, mode), rq = fn(tx.objectStore(store)); tx.oncomplete = () => res(rq && rq.result); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('storage aborted (browser storage full?)')); }));
+  const getRec = i => dbOp('m', 'readonly', st => st.get(mkey(i))).catch(() => null);
+  const putRec = (i, r) => dbOp('m', 'readwrite', st => st.put(r, mkey(i)));
+  const delRec = i => dbOp('m', 'readwrite', st => st.delete(mkey(i)));
+  const listRecs = (store, i) => dbOp(store, 'readonly', st => st.getAll(IDBKeyRange.bound(mkey(i) + ':', mkey(i) + ':\uffff'))).catch(() => []);
+
+  let DEFAULT = null;
+  const defaultSetup = () => DEFAULT || (DEFAULT = JSON.parse($('ffDefault').textContent));
+  function genMachine(i, rx) {   // hardware = default design (or the engineer's own), one dispenser per prescribed med
+    const o = clone(cfg.base === 'mine' && stash ? stash : defaultSetup()), meds = medsOf(i), p0 = o.S.pill || {};
+    const units = meds.map((m, k) => ({ med: m.med, rx: { dose: m.dose, sig: m.sig, rxNo: rx[k] && rx[k].rxNo }, pill: FF.mergePill(p0, m.pill), count: m.count, snap: null, dustL: null }));
+    o.S.bank = { n: units.length, cols: Math.min(units.length, 8), pitchX: 50, pitchY: 110, cur: 0, units };
+    o.S.pill = clone(units[0].pill); o.S.count = units[0].count; return o;
+  }
+  async function machineFor(i) {   // -> { o, kind: 'gen'|'file', fileName, rx, rxSrc }
+    const rec = await getRec(i), rxOv = rec && rec.rx || null, rx = rxOv || rxGen(i);
+    if (rec && rec.kind === 'file' && rec.o) return { o: clone(rec.o), kind: 'file', fileName: rec.name, rx, rxOv };
+    const o = genMachine(i, rxGen(i));
+    if (rec && rec.bank) { o.S.bank = rec.bank; const u = rec.bank.units[rec.bank.cur || 0] || rec.bank.units[0]; if (u) { o.S.pill = clone(u.pill); o.S.count = u.count; } }
+    return { o, kind: 'gen', rx, rxOv };
+  }
+  async function saveBack() {   // write the connected machine's state back to the network store
+    if (!conn) return;
+    try { const rec = conn.kind === 'file' ? { kind: 'file', name: conn.fileName, o: FF.snapshot() } : { kind: 'gen', bank: FF.bankSave() };
+      rec.rx = conn.rxOv || null; rec.savedAt = Date.now(); await putRec(conn.i, rec); }
+    catch (e) { note(`Could not store the machine state in this browser: ${e.message}`, true); }
+  }
+
+  /* ---------------------------------------------------------------- hash-chained dose record */
+  const enc = new TextEncoder();
+  async function sha(s) {
+    if (window.crypto && crypto.subtle) { const b = await crypto.subtle.digest('SHA-256', enc.encode(s)); return Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, '0')).join(''); }
+    let h = 0x811c9dc5; for (let k = 0; k < s.length; k++) { h ^= s.charCodeAt(k); h = Math.imul(h, 16777619); } return 'fnv-' + (h >>> 0).toString(16);
+  }
+  const evBody = ev => { const o = {}; for (const k in ev) if (k !== 'prev' && k !== 'hash') o[k] = ev[k]; return JSON.stringify(o); };
+  async function verifyRec(rec) {
+    if (!rec || rec.type !== 'foamfeed-dose-record' || !Array.isArray(rec.events)) return { ok: false, why: 'not a FoamFeed dose record' };
+    let prev = 'GENESIS:' + rec.session;
+    for (let k = 0; k < rec.events.length; k++) { const ev = rec.events[k];
+      if (ev.prev !== prev) return { ok: false, n: rec.events.length, badAt: k, why: `event #${k + 1} does not link to the event before it (an event was removed, added or reordered)` };
+      if (await sha(prev + evBody(ev)) !== ev.hash) return { ok: false, n: rec.events.length, badAt: k, why: `event #${k + 1} was changed after it was recorded` };
+      prev = ev.hash; }
+    return { ok: true, n: rec.events.length, final: prev };
+  }
+  // the machine appends an event and immediately writes the whole record to its own storage (unless it has no power);
+  // the network log gets a copy only while the connection is up
+  function mEvent(kind, data) {
+    const d = dose; if (!d || !d.rec || !machine.power) return null;
+    const ev = Object.assign({ n: d.rec.events.length + 1, kind, at: new Date().toISOString(), machineT: +((FF.sim && FF.sim.t) || 0).toFixed(3) }, data || {});
+    d.rec.events.push(ev);
+    d.mq = d.mq.then(async () => {
+      const k = d.rec.events.indexOf(ev); ev.prev = k ? d.rec.events[k - 1].hash : 'GENESIS:' + d.rec.session; ev.hash = await sha(ev.prev + evBody(ev));
+      d.rec.updated = ev.at; d.rec.lastHash = ev.hash;
+      try { await dbOp('mrec', 'readwrite', st => st.put(d.rec, d.key)); d.rec._stored = d.rec.events.length; } catch (e) { note('Machine storage write failed: ' + e.message, true); }
+      if (!d.offline) await syncServer(d);
+    }).catch(e => console.error(e));
+    return ev;
+  }
+  async function syncServer(d) { try { await dbOp('srec', 'readwrite', st => st.put(d.rec, d.key)); d.synced = d.rec.events.length; } catch (e) {} }
+
+  /* ---------------------------------------------------------------- downstream diverter + dish camera (machine side) */
+  const TRANSIT = 0.12, SERVO = 0.08, SETTLE = 0.35, MAX_TRIES = 3;
+  const machine = { power: true };
+  const div = { pos: 'reject', until: 0, pend: [], sim: null };
+  function attach(sim) { if (!sim) return; div.sim = sim; sim.onExit = onExit; sim.onStep = onStep; }
+  function detach() { const s = FF.sim; if (s) { s.onExit = null; s.onStep = null; } window.__FFonSim = null; }
+  function onExit(sim, i) {   // a pill left the singulator: it reaches the diverter TRANSIT seconds later
+    const k = FF.BANK.cur, u = FF.BANK.units[k] || {}, P = FF.S.pill;
+    div.pend.push({ t: sim.t + TRANSIT, k, med: u.med, pill: { shape: P.shape, L: P.L, W: P.W, T: P.T, mat: P.mat }, id: sim.bodies.id[i] });
+  }
+  function reqFeed(req, sim) {   // the machine's own record of the feed(s) serving this request (sensor counts)
+    const C = sim.ctrl; if (!C || !C.feeds) return null; const t0 = sim === req.sim0 ? req.t0 : -1;
+    for (let j = C.feeds.length - 1; j >= 0; j--) { if (C.feeds[j].t0 >= t0) return C.feeds[j]; if (C.feeds[j].t0 < t0) break; }
+    return null;
+  }
+  function onStep(sim) {
+    if (div.pos === 'allow' && sim.t >= div.until) div.pos = 'reject';   // spring return
+    if (!div.pend.length || div.pend[0].t > sim.t) return;
+    while (div.pend.length && div.pend[0].t <= sim.t) route(sim, div.pend.shift());
+  }
+  function route(sim, a) {
+    const d = dose, req = d && !d.done && d.req && d.req.k === a.k && !d.req.closed ? d.req : null, C = sim.ctrl;
+    let to = 'bin', why;
+    if (!machine.power) why = 'no power: diverter rests in REJECT';
+    else if (!req) why = 'no open request for this dispenser';
+    else if (req.allowedAt != null && sim.t < req.allowedAt + SERVO) { to = 'dish'; why = 'arrived while the diverter was still swinging back from ALLOW'; }
+    else if (req.allowedAt != null) why = 'one pill already allowed for this request';
+    else {
+      const F = reqFeed(req, sim);
+      if (C && C.reject) why = 'machine flagged a double feed (lot reject)';
+      else if (!F) why = 'machine has no feed record for this pill';
+      else if (F.n !== 1 || F.over || F.slipped) why = `machine sensors counted ${F.n}${F.over ? ' + ' + F.over + ' over' : ''}${F.slipped ? ', a pill slipped past the gate' : ''}`;
+      else { to = 'dish'; why = 'machine sensors: clean single'; req.allowedAt = sim.t; div.pos = 'allow'; div.until = sim.t + SERVO; }
+    }
+    const rec = { t: sim.t, id: a.id, med: a.med, pill: a.pill, to, why };
+    if (req) { (to === 'dish' ? req.dish : req.bin).push(rec); req.lastArr = sim.t; }
+    if (d && !d.done) { if (to === 'dish') dishAdd(rec); else d.binN++; mEvent('diverter', { pill: a.id, med: a.med, dispenser: a.k + 1, route: to === 'dish' ? 'ALLOW → dish' : 'REJECT → bin', reason: why }); }
+  }
+  // dish camera: a top-down picture of what is actually in the patient's dish
+  const dish = { pills: [] };
+  function dishAdd(r) { const R = Math.random; const rr = 11 * Math.sqrt(R()), th = R() * 6.283; const rx = dose && dose.rxByMed[normMed(r.med)];
+    dish.pills.push({ pill: r.pill, rgb: rx ? rx.rgb : '#f4f4f0', x: rr * Math.cos(th), y: rr * Math.sin(th), a: R() * 3.1416, id: r.id }); }
+  function drawDish(cv, stamp) {
+    if (!cv) return; const g = cv.getContext('2d'), w = cv.width, h = cv.height, cx = w / 2, cy = h / 2 + 9, s = 2.9;   // px / mm (dish Ø 44 mm)
+    g.fillStyle = '#0b0e12'; g.fillRect(0, 0, w, h);
+    let gr = g.createRadialGradient(cx, cy, 8, cx, cy, 25 * s); gr.addColorStop(0, '#cfd6de'); gr.addColorStop(1, '#8b96a3');
+    g.fillStyle = gr; g.beginPath(); g.arc(cx, cy, 22 * s, 0, 6.283); g.fill(); g.strokeStyle = '#5b6673'; g.lineWidth = 3; g.stroke();
+    for (const q of dish.pills) {
+      const p = q.pill, L = (p.shape === 'tablet' || p.shape === 'sphere' ? p.W : p.L) * s, W = p.W * s;
+      g.save(); g.translate(cx + q.x * s, cy + q.y * s); g.rotate(q.a); g.shadowColor = '#0008'; g.shadowBlur = 5; g.shadowOffsetY = 2; g.fillStyle = q.rgb; g.beginPath();
+      if (p.shape === 'capsule') { const r = W / 2, l = Math.max(0, L / 2 - r); g.moveTo(-l, -r); g.lineTo(l, -r); g.arc(l, 0, r, -1.5708, 1.5708); g.lineTo(-l, r); g.arc(-l, 0, r, 1.5708, 4.7124); }
+      else g.ellipse(0, 0, L / 2, W / 2, 0, 0, 6.283);
+      g.fill(); g.shadowColor = 'transparent';
+      if (p.shape === 'capsule' && p.mat === 'gelcap') { g.fillStyle = '#0002'; g.fillRect(0, -W / 2, L / 2, W); }
+      g.strokeStyle = '#0004'; g.lineWidth = 1; g.stroke(); g.restore();
+    }
+    g.fillStyle = '#000a'; g.fillRect(0, 0, w, 18); g.fillStyle = '#e8eef5'; g.font = '11px system-ui,sans-serif';
+    g.fillText(`DISH CAM · ${stamp || (conn ? conn.p.id : '')} · ${new Date().toLocaleTimeString()}`, 6, 13);
+    g.fillStyle = '#000a'; g.fillRect(w - 64, h - 18, 64, 18); g.fillStyle = dish.pills.length ? '#ffe08a' : '#9fb0c4'; g.fillText(`${dish.pills.length} in dish`, w - 58, h - 5);
+  }
+  const dishShot = () => { const c = document.createElement('canvas'); c.width = 240; c.height = 160; drawDish(c, conn && conn.p.id); return c.toDataURL('image/jpeg', 0.6); };
+
+  /* ---------------------------------------------------------------- UI */
+  const css = `
+  #nzBtn{background:#1f4d3a;border-color:#3d8a68;color:#dff7ea;font-weight:600}
+  body.nurse #bar,body.nurse #dock,body.nurse #mtabs,body.nurse #hint{display:none!important}
+  #nz{position:fixed;left:0;top:0;bottom:0;width:440px;z-index:40;background:#141920;border-right:1px solid #2f3846;display:none;flex-direction:column;font-size:14px;color:#e2e8f0;box-shadow:6px 0 24px #0007}
+  body.nurse #nz{display:flex}
+  #nz header{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid #2a303b;background:#18202b}
+  #nz header b{font-size:16px;flex:1}
+  #nz .net{font-size:12px;color:#9fb0c4;padding:6px 12px;border-bottom:1px solid #222a35;display:flex;gap:6px;align-items:center}
+  #nz .net span{flex:1;min-width:0}
+  #nz .net i{width:8px;height:8px;border-radius:50%;background:#3fcf7f;display:inline-block}
+  #nz .body{flex:1;overflow:auto;padding:10px 12px}
+  #nz button{font:inherit;font-size:14px;padding:8px 12px;border-radius:8px;border:1px solid #3a4658;background:#222b37;color:#e2e8f0;cursor:pointer;min-height:40px}
+  #nz button:hover:not(:disabled){background:#2b3646}
+  #nz button:disabled{opacity:.45;cursor:default}
+  #nz button.go{background:#1f6b45;border-color:#3fae76;color:#fff;font-weight:600}
+  #nz button.bad{background:#5a1f24;border-color:#b5474f;color:#fff}
+  #nz button.sm{min-height:30px;padding:4px 8px;font-size:13px}
+  #nz input[type=search],#nz input[type=text],#nz select{font:inherit;font-size:16px;background:#0f1319;color:#e2e8f0;border:1px solid #3a4658;border-radius:8px;padding:8px 10px}
+  #nz input[type=search],#nz input[type=text]{width:100%;box-sizing:border-box}
+  #nz .muted{color:#9fb0c4;font-size:12.5px}
+  #nz .grp{margin:10px 0 4px;padding-top:6px;border-top:1px solid #222a35;color:#b9c6d6;font-size:12.5px}
+  #nz .pt{display:flex;align-items:center;gap:8px;padding:8px 10px;margin:4px 0;border:1px solid #2a3340;border-radius:8px;background:#19212b;cursor:pointer}
+  #nz .pt:hover,#nz .pt:focus{border-color:#4c8bd6;outline:none}
+  #nz .pt .nm{font-weight:600;flex:1}
+  #nz .tag{font-size:11.5px;border:1px solid #3a4658;border-radius:10px;padding:1px 7px;color:#b9c6d6;white-space:nowrap}
+  #nz .tag.file{border-color:#c79a3a;color:#f1d08a}
+  #nz .tag.ok{border-color:#3fae76;color:#9fe6bf}
+  #nz .tag.bad{border-color:#b5474f;color:#ffb3b8}
+  #nz .card{border:1px solid #2a3340;border-radius:10px;background:#19212b;padding:10px;margin:8px 0}
+  #nz .card.alert{border-color:#b5474f;background:#2a1719}
+  #nz .who{font-size:20px;font-weight:700}
+  #nz h4{margin:12px 0 4px;font-size:15px}
+  #nz .rx{padding:7px 0;border-top:1px solid #232c38}
+  #nz .rx:first-child{border-top:0}
+  #nz .rx .sw{display:inline-block;width:11px;height:11px;border-radius:50%;border:1px solid #0006;vertical-align:-1px;margin-right:4px}
+  #nz .med{display:grid;grid-template-columns:auto 1fr auto;gap:2px 10px;align-items:center;padding:8px 0;border-top:1px solid #232c38}
+  #nz .med:first-child{border-top:0}
+  #nz .med input[type=checkbox]{width:22px;height:22px}
+  #nz .med .q{display:flex;align-items:center;gap:4px}
+  #nz .med .q span{min-width:22px;text-align:center;font-weight:700;font-size:16px}
+  #nz .vid{position:relative;aspect-ratio:16/9;background:radial-gradient(circle at 50% 42%,#33414f 0,#1b232d 45%,#0d1116 100%);border-radius:10px;border:1px solid #2a3340;overflow:hidden;display:flex;align-items:center;justify-content:center}
+  #nz .vid .sil{font-size:70px;opacity:.55}
+  #nz .vid .live{position:absolute;left:8px;top:8px;font-size:12px;background:#000a;padding:2px 8px;border-radius:10px}
+  #nz .vid .live i{display:inline-block;width:8px;height:8px;border-radius:50%;background:#f44;margin-right:5px;animation:nzb 1.2s infinite}
+  #nz .vid .cap{position:absolute;left:0;right:0;bottom:0;padding:6px 10px;background:linear-gradient(#0000,#000c);font-size:13px}
+  #nz .vid .me{position:absolute;right:8px;top:8px;width:30%;aspect-ratio:4/3;background:#222c38;border:1px solid #4a5a6e;border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:24px;overflow:hidden}
+  #nz .vid .me video{width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+  #nz .vid .me small{position:absolute;bottom:1px;left:0;right:0;text-align:center;font-size:9.5px;background:#000a}
+  #nz .vid .lost{position:absolute;inset:0;background:#000c;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;font-size:15px;color:#ffd18a;text-align:center;padding:10px}
+  @keyframes nzb{50%{opacity:.2}}
+  #nz .dishrow{display:grid;grid-template-columns:240px 1fr;gap:8px;margin:8px 0;align-items:start}
+  #nz .dishrow canvas{width:240px;height:160px;border-radius:8px;border:1px solid #2a3340}
+  #nz .divst{font-size:13px;line-height:1.5}
+  #nz .divst b.rej{color:#ff9aa2} #nz .divst b.alw{color:#7fe0a8}
+  #nz .step{font-size:18px;font-weight:700;margin:10px 0 4px}
+  #nz .big{display:flex;gap:8px;margin:8px 0}
+  #nz .big button{flex:1;min-height:54px;font-size:16px}
+  #nz ol.plan{margin:6px 0;padding-left:22px}
+  #nz ol.plan li{margin:3px 0}
+  #nz ol.plan li.cur{font-weight:700;color:#fff}
+  #nz ol.plan li.ok{color:#7fd6a4}
+  #nz ol.plan li.no{color:#f19aa0}
+  #nz .warn{color:#ffd18a}
+  #nz .err{color:#ff9aa2}
+  #nz .note{margin:6px 0;min-height:1em}
+  #nz a{color:#8fc1ff}
+  #nz label.chk{display:flex;gap:8px;align-items:flex-start;margin:8px 0;font-size:14px}
+  #nz label.chk input{width:22px;height:22px;flex:0 0 auto}
+  #nz .ev{border-top:1px solid #232c38;padding:5px 0;font-size:12.5px}
+  #nz .ev img{display:block;margin-top:4px;border-radius:6px;max-width:240px}
+  #nz .hist{display:flex;gap:6px;align-items:center;padding:6px 0;border-top:1px solid #232c38;flex-wrap:wrap}
+  #nz .hist span{flex:1;min-width:150px}
+  #nzBan{position:fixed;left:452px;top:10px;z-index:39;display:none;background:#12161ddd;border:1px solid #2f3846;border-radius:10px;padding:6px 12px;font-size:13px;color:#dfe8f5;max-width:calc(100% - 470px)}
+  body.nurse #nzBan.on{display:block}
+  #nzBack{display:none}
+  @media (max-width:900px){
+    #nz{width:100%;right:0;border-right:0}
+    #nzBan{left:8px;top:auto;bottom:70px;max-width:calc(100% - 16px)}
+    #nz .dishrow{grid-template-columns:1fr}
+    #nz .vid{max-height:32vh;aspect-ratio:auto;height:32vh}
+    body.nurse.nzView #nz{display:none}
+    body.nurse.nzView #nzBack{display:block;position:fixed;right:10px;bottom:10px;z-index:41;font-size:16px;padding:12px 16px;border-radius:24px;background:#1f6b45;color:#fff;border:1px solid #3fae76}
+  }
+  @media (min-width:901px){ #nzViewBtn{display:none} }`;
+  const st = document.createElement('style'); st.textContent = css; document.head.appendChild(st);
+  const nz = document.createElement('div'); nz.id = 'nz'; nz.setAttribute('role', 'dialog'); nz.setAttribute('aria-label', 'Nurse console');
+  nz.innerHTML = `<header><b>🩺 Nurse console</b><span class="muted" id="nzWho"></span><button class="sm" id="nzViewBtn" title="show the machine">Machine ▸</button><button class="sm" id="nzExit" title="leave the nurse console and get your own setup back">Exit</button></header>
+    <div class="net" id="nzNet"></div><div class="body" id="nzBody"></div><input type="file" id="nzVerFile" accept=".json,application/json" style="display:none">`;
+  document.body.appendChild(nz);
+  const ban = document.createElement('div'); ban.id = 'nzBan'; document.body.appendChild(ban);
+  const back = document.createElement('button'); back.id = 'nzBack'; back.textContent = '🩺 Back to console'; document.body.appendChild(back);
+  back.onclick = () => document.body.classList.remove('nzView');
+  $('nzViewBtn').onclick = () => document.body.classList.add('nzView');
+  const enterBtn = document.createElement('button'); enterBtn.id = 'nzBtn'; enterBtn.textContent = '🩺 Nurse'; enterBtn.title = 'nurse console: look up a patient on the simulated network and give a witnessed dose from their machine';
+  ($('bar') || document.body).appendChild(enterBtn);
+
+  let stash = null, conn = null, view = 'find', lastQ = '', dose = null, connecting = false, noteMsg = null, cam = null;
+  const body = () => $('nzBody');
+  function note(msg, bad) { noteMsg = { msg, bad }; const n = $('nzNote'); if (n) { n.className = 'note ' + (bad ? 'err' : 'muted'); n.textContent = msg; noteMsg = null; } }
+  function netLine() {
+    if (!DIR) { $('nzNet').innerHTML = '<span>Building network…</span>'; return; }
+    const nf = Object.keys(files).filter(k => k.startsWith(cfg.seed + ':')).length;
+    $('nzNet').innerHTML = `<i></i><span>Network (simulated): <b>${fmt(DIR.N)}</b> patients · ${fmt(DIR.H)} addresses · ${fmt(DIR.N)} machines${nf ? ` · ${nf} attached file${nf > 1 ? 's' : ''}` : ''}</span>`;
+    $('nzWho').innerHTML = nurseId ? `${esc(nurseId)} · <a href="#" id="nzSw">switch</a>` : '';
+    if ($('nzSw')) $('nzSw').onclick = e => { e.preventDefault(); if (dose && !dose.done) return note('Finish or stop the dose first.', true); nurseId = ''; renderSignIn(); };
+  }
+  function banner() {
+    if (!conn) { ban.classList.remove('on'); return; }
+    const k = FF.BANK.cur, u = FF.BANK.units[k];
+    ban.classList.add('on'); ban.innerHTML = `<span style="color:${machine.power && !(dose && dose.offline) ? '#3fcf7f' : '#f66'}">●</span> ${machine.power ? (dose && dose.offline ? 'Connection lost to' : 'Connected to') : 'No power —'} <b>${esc(conn.p.id)}</b> · ${esc(conn.p.name)} — dispenser #${k + 1}${u ? ' ' + esc(u.med) : ''} · diverter <b style="color:${div.pos === 'allow' ? '#7fe0a8' : '#ff9aa2'}">${div.pos === 'allow' ? 'ALLOW' : 'REJECT'}</b>`;
+  }
+
+  /* --- sign-in */
+  function renderSignIn() {
+    view = 'signin'; netLine();
+    body().innerHTML = `<div class="step">Sign in</div><p class="muted">Your name or staff ID goes into every dose record you create.</p>
+      <input type="text" id="nzNurse" placeholder="e.g. RN Jane Doe · 40412" maxlength="60" autocomplete="off"><div class="big"><button class="go" id="nzSignGo" disabled>Continue</button></div>`;
+    const f = $('nzNurse'); f.oninput = () => { $('nzSignGo').disabled = f.value.trim().length < 2; };
+    f.onkeydown = e => { if (e.key === 'Enter' && !$('nzSignGo').disabled) $('nzSignGo').click(); };
+    $('nzSignGo').onclick = () => { nurseId = f.value.replace(/[\r\n]+/g, ' ').trim(); try { localStorage.setItem(NURSE_KEY, nurseId); } catch (e) {} netLine(); conn ? renderPatient() : renderFind(); };
+    setTimeout(() => f.focus(), 0);
+  }
+
+  /* --- find screen */
+  function renderFind() {
+    view = 'find';
+    body().innerHTML = `<input type="search" id="nzQ" placeholder="Name, street, city, ZIP or machine ID" aria-label="search patients" value="${esc(lastQ)}" autocomplete="off">
+      <div style="display:flex;gap:6px;margin:6px 0;align-items:center"><button class="sm" id="nzRand">Random patient</button>${conn ? `<button class="sm" id="nzCur">◂ ${esc(conn.p.name)}</button>` : ''}<span class="muted" id="nzStat" style="flex:1;text-align:right"></span></div>
+      <div id="nzRes"></div>
+      <details style="margin-top:14px"><summary class="muted">Verify a dose record file</summary><p class="muted">For a doctor, lawyer or family member: open a dose record downloaded from a machine and check that it has not been altered.</p><button class="sm" id="nzVer">Open dose record…</button></details>
+      <details style="margin-top:8px"><summary class="muted">Network settings</summary>
+        <div style="display:grid;grid-template-columns:auto 1fr;gap:6px 8px;align-items:center;margin-top:8px">
+          <label for="nzN">Patients</label><select id="nzN">${[10000, 100000, 1000000, 2000000].map(n => `<option value="${n}"${n === cfg.N ? ' selected' : ''}>${fmt(n)}</option>`).join('')}</select>
+          <label for="nzBase">Generated machines use</label><select id="nzBase"><option value="default"${cfg.base === 'default' ? ' selected' : ''}>Default design</option><option value="mine"${cfg.base === 'mine' ? ' selected' : ''}>My current design</option></select>
+        </div>
+        <p class="muted">All patients and prescriptions are made up. Each machine is filled from the patient's prescription until you attach a save.json to them. Machines keep their stock and dose records in this browser.</p>
+      </details><div id="nzNote" class="note muted"></div>`;
+    const q = $('nzQ'); let tm = null;
+    q.oninput = () => { clearTimeout(tm); tm = setTimeout(() => { lastQ = q.value; results(); }, 120); };
+    q.onkeydown = e => { if (e.key === 'Enter') { const f = body().querySelector('.pt'); if (f) f.click(); } };
+    $('nzRand').onclick = () => openPatient(Math.floor(Math.random() * DIR.N));
+    if ($('nzCur')) $('nzCur').onclick = () => renderPatient();
+    $('nzVer').onclick = () => $('nzVerFile').click();
+    $('nzN').onchange = e => { cfg.N = +e.target.value; saveCfg(); buildDir(cfg.N, cfg.seed); netLine(); results(); };
+    $('nzBase').onchange = e => { cfg.base = e.target.value; saveCfg(); };
+    results(); if (noteMsg) note(noteMsg.msg, noteMsg.bad); setTimeout(() => q.focus(), 0);
+  }
+  function results() {
+    const box = $('nzRes'), stat = $('nzStat'); if (!box) return;
+    if (!lastQ.trim()) { box.innerHTML = `<p class="muted">Search by any part of a name or address, e.g. <i>margaret smith</i>, <i>oak fairfax</i>, <i>22030</i>, or a machine ID like <i>${esc(machineId(12345))}</i>.</p>`; stat.textContent = ''; return; }
+    const r = search(lastQ);
+    stat.textContent = `${fmt(r.total)} match${r.total === 1 ? '' : 'es'} · ${r.ms.toFixed(0)} ms`;
+    if (!r.total) { box.innerHTML = '<p class="muted">No patients match. Check the spelling or search fewer words.</p>'; return; }
+    const groups = new Map(); for (const i of r.ids) { const h = DIR.p.hh[i]; if (!groups.has(h)) groups.set(h, []); groups.get(h).push(i); }
+    let html = '';
+    for (const [h, ids] of groups) {
+      const all = DIR.hh.size[h];
+      html += `<div class="grp">📍 ${esc(addrOf(h))}${all > 1 ? ` <span class="tag">${all} machines here</span>` : ''}</div>`;
+      for (const i of ids) { const p = patient(i), f = files[mkey(i)];
+        html += `<div class="pt" tabindex="0" role="button" data-i="${i}"><span class="nm">${esc(p.last)}, ${esc(p.first)}</span><span class="muted">DOB ${esc(p.dob)}${p.apt ? ` · Apt ${p.apt}` : ''}</span>${f ? '<span class="tag file" title="attached machine file">★ file</span>' : ''}<span class="tag">${esc(p.id)}</span></div>`; }
+    }
+    if (r.total > r.ids.length) html += `<p class="muted">Showing the first ${r.ids.length} of ${fmt(r.total)}. Add a name or street to narrow it down.</p>`;
+    box.innerHTML = html;
+    box.querySelectorAll('.pt').forEach(el => { el.onclick = () => openPatient(+el.dataset.i); el.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.click(); } }; });
+  }
+
+  /* --- connect to a patient's machine */
+  async function openPatient(i, force) {
+    if (connecting) return;
+    if (dose && !dose.done) { if (!confirm('A witnessed dose is in progress. Stop it and switch patients?')) return; endDose('aborted: nurse switched patient'); }
+    dose = null; dish.pills = [];
+    if (conn && conn.i === i && !force) { renderPatient(); return; }
+    connecting = true; const p = patient(i);
+    body().innerHTML = `<div class="card"><div class="who">${esc(p.name)}</div><div class="muted">DOB ${esc(p.dob)} · ${esc(p.addr)}${p.apt ? ` · Apt ${p.apt}` : ''}</div></div><p id="nzConn">Looking up ${esc(p.id)} on the network…</p>`;
+    try {
+      if (conn && !force) await saveBack();
+      if (!stash) stash = FF.snapshot();   // the engineer's own setup, put back on Exit
+      const lat = 120 + Math.round(Math.random() * 700); await new Promise(r => setTimeout(r, lat * 0.4));
+      const m = await machineFor(i); if ($('nzConn')) $('nzConn').textContent = `Connecting to ${p.id} (${lat} ms)… downloading machine state`;
+      await new Promise(r => setTimeout(r, lat * 0.6));
+      machine.power = true; div.pend = []; div.pos = 'reject';
+      window.__FFonSim = attach;
+      FF.applySetup(m.o); FF.clearQueue(); attach(FF.sim); try { FF.fitAll(); } catch (e) {}
+      if (FF.paused && $('btnPause')) $('btnPause').click();
+      const recs = await listRecs('mrec', i);
+      conn = { i, p, kind: m.kind, fileName: m.fileName || null, rx: m.rx, rxOv: m.rxOv, lat, nrec: recs.length, last: lastOf(recs) };
+    } catch (e) { connecting = false; body().insertAdjacentHTML('beforeend', `<p class="err">Could not load this machine: ${esc(e.message)}</p><button id="nzBk">◂ Back to search</button>`); $('nzBk').onclick = renderFind; return; }
+    connecting = false; renderPatient();
+  }
+  const lastOf = recs => recs.filter(r => r.ended).sort((a, b) => (b.started > a.started ? 1 : -1))[0] || null;
+  function renderPatient() {
+    view = 'patient'; const c = conn, p = c.p;
+    const others = []; const h = p.h, f0 = DIR.hh.first[h], n0 = DIR.hh.size[h];
+    for (let j = f0; j < f0 + n0 && others.length < 12; j++) if (j !== c.i) others.push(j);
+    const chk = rxCheck(c.rx), meds = chk.units, okN = meds.filter(m => m.st === 'ok').length, badN = meds.length - okN;
+    if (!c.sel || c.sel.length !== meds.length) c.sel = meds.map(m => ({ on: m.st === 'ok' && m.left > 0, n: Math.max(1, Math.min(m.rx ? m.rx.dose : 1, m.left || 1)) }));
+    const sel = c.sel, can = m => m.st === 'ok' && m.left > 0;
+    const tot = () => meds.reduce((s, m, k) => s + (sel[k].on && can(m) ? Math.min(sel[k].n, m.left) : 0), 0);
+    const L = c.last;
+    body().innerHTML = `<button class="sm" id="nzBk">◂ Search</button>
+      <div class="card"><div class="who">${esc(p.name)}</div><div>DOB <b>${esc(p.dob)}</b> (age ${p.age})</div><div class="muted">${p.fac ? esc(p.fac) + ' · ' : ''}${esc(p.street)}, ${esc(p.city)}</div>
+        <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap"><span class="tag ok">● ${esc(p.id)} connected · ${c.lat} ms</span>${c.kind === 'file' ? `<span class="tag file">★ ${esc(c.fileName || 'attached file')}</span>` : '<span class="tag">generated machine</span>'}</div>
+        ${L ? `<div class="muted" style="margin-top:6px">Last dose: ${esc(new Date(L.started).toLocaleString())} by ${esc(L.nurse)} — ${L.summary ? `${L.summary.taken} of ${L.summary.total} taken` : ''} (${esc(L.status)})</div>` : '<div class="muted" style="margin-top:6px">No dose records on this machine yet.</div>'}</div>
+      ${n0 > 1 ? `<div class="muted">Also at this address (${n0 - 1}): ${others.map(j => { const q = patient(j); return `<a href="#" data-i="${j}" class="nzO">${esc(q.name)}${q.apt ? ` (Apt ${q.apt})` : ''}</a>`; }).join(', ')}${n0 - 1 > others.length ? ` and ${n0 - 1 - others.length} more` : ''}</div>` : ''}
+      <h4>📋 Prescription${c.rxOv ? ' <span class="tag file">from attached file</span>' : ''}</h4>
+      <div class="card">${c.rx.map(r => `<div class="rx"><b>${esc(r.med)}</b> — ${esc(r.sig)}<br><span class="muted"><span class="sw" style="background:${esc(r.rgb)}"></span>${esc(r.color)} ${esc(pillDesc(r.pill))} · ${r.dose} per dose · ${esc(r.rxNo)} · qty ${r.qty}, ${r.refills} refill${r.refills === 1 ? '' : 's'} · written ${esc(r.written)} · ${esc(r.prescriber)}</span></div>`).join('')}</div>
+      <div class="${badN || chk.missing.length ? 'card alert' : 'muted'}">${badN || chk.missing.length ? '⚠ <b>Machine does not fully match the prescription</b><br>' : `✓ All ${okN} dispensers on the machine match the prescription.`}
+        ${meds.filter(m => m.st !== 'ok').map(m => `Dispenser #${m.k + 1} (${esc(m.med)}): ${esc(m.why)} — locked.`).join('<br>')}${chk.missing.map(r => `<br>${esc(r.med)} is prescribed but not loaded on this machine.`).join('')}</div>
+      <h4>💊 Give now</h4>
+      <div class="card" id="nzMeds">${meds.map((m, k) => `<div class="med"><input type="checkbox" id="nzOn${k}" ${sel[k].on && can(m) ? 'checked' : ''} ${can(m) ? '' : 'disabled'}>
+          <label for="nzOn${k}"><b>${esc(m.med)}</b> ${m.st === 'ok' ? '<span class="tag ok">✓ Rx</span>' : '<span class="tag bad">locked</span>'}<br><span class="muted">#${k + 1} · ${esc(pillDesc(m.pill))} · <span class="${m.left < 3 ? 'warn' : ''}">${m.left ? m.left + ' left' : 'EMPTY'}</span>${m.rx ? ` · Rx ${m.rx.dose} per dose` : ''}</span></label>
+          <span class="q"><button class="sm" data-k="${k}" data-d="-1" aria-label="one fewer ${esc(m.med)}">−</button><span id="nzN${k}">${sel[k].n}</span><button class="sm" data-k="${k}" data-d="1" aria-label="one more ${esc(m.med)}">+</button></span></div>`).join('')}</div>
+      <button class="go" id="nzStart" style="width:100%;min-height:54px;font-size:16px">Start witnessed dose · <span id="nzTot">0</span> pills</button>
+      <div class="muted" style="margin:6px 0">Pills drop one at a time. Only a clean single reaches the dish; you confirm each one is taken.</div>
+      <h4>🗂 Dose records <span class="muted">(stored on the machine)</span></h4><div id="nzHist" class="card"><span class="muted">Loading…</span></div>
+      <details style="margin-top:10px"><summary class="muted">Machine file</summary>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><button class="sm" id="nzAtt">Attach save.json…</button><button class="sm" id="nzDl">Download machine</button><button class="sm" id="nzRst">${c.kind === 'file' ? 'Remove attached file' : 'Restock (reset machine)'}</button></div>
+        <p class="muted">Attach a setup saved from FoamFeed (with its dispenser bank and per-dispenser settings). From then on this patient's machine is that file.</p>
+        <input type="file" id="nzFile" accept=".json,application/json" style="display:none"></details>
+      <div id="nzNote" class="note muted"></div>`;
+    const upd = () => { const t = tot(); $('nzTot').textContent = t; $('nzStart').disabled = !t; };
+    $('nzBk').onclick = () => renderFind();
+    body().querySelectorAll('.nzO').forEach(a => a.onclick = e => { e.preventDefault(); openPatient(+a.dataset.i); });
+    meds.forEach((m, k) => { $('nzOn' + k).onchange = e => { sel[k].on = e.target.checked; upd(); }; });
+    body().querySelectorAll('#nzMeds button').forEach(b => b.onclick = () => { const k = +b.dataset.k, m = meds[k], cap = Math.max(1, Math.min(m.left || 1, m.rx ? m.rx.dose : 1));
+      const want = sel[k].n + +b.dataset.d; if (want > cap && m.rx && want > m.rx.dose) note(`${m.med}: the prescription allows ${m.rx.dose} per dose.`, true);
+      sel[k].n = Math.max(1, Math.min(cap, want)); $('nzN' + k).textContent = sel[k].n; upd(); });
+    upd();
+    $('nzStart').onclick = () => { const plan = []; meds.forEach((m, k) => { if (sel[k].on && can(m)) for (let j = 0; j < Math.min(sel[k].n, m.left); j++) plan.push({ k, med: m.med, rxNo: m.rx.rxNo, st: 'wait' }); }); if (plan.length) startDose(plan, chk); };
+    $('nzAtt').onclick = () => $('nzFile').click();
+    $('nzFile').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+      let o; try { o = JSON.parse(await f.text()); FF.checkSetup(o); } catch (err) { note(`Could not use ${f.name}: ${err.message}. Nothing was changed.`, true); return; }
+      if (!confirm(`Make ${f.name} the machine for ${p.name} (${p.id})? Their current machine is replaced.`)) return;
+      const useRx = o.S.bank && confirm(`Also make the medications in ${f.name} this patient's prescription?\n\nOK = the doctor prescribes exactly what the file holds (simulation shortcut).\nCancel = keep the current prescription; dispensers that don't match it stay locked.`);
+      try { await putRec(c.i, { kind: 'file', name: f.name, o, rx: useRx ? rxFromBank(o.S.bank, f.name) : (c.rxOv || null), savedAt: Date.now() }); files[mkey(c.i)] = f.name; saveFiles(); }
+      catch (err) { note(`Could not store the file in this browser: ${err.message}`, true); return; }
+      noteMsg = { msg: `${f.name} is now ${p.name}'s machine.` }; await openPatient(c.i, true); netLine(); };
+    $('nzDl').onclick = () => download(FF.snapshot(), `${p.id}_${p.last}_${p.first}.json`);
+    $('nzRst').onclick = async () => { if (!confirm(c.kind === 'file' ? `Remove the attached file? ${p.name} goes back to a machine filled from the prescription.` : `Restock ${p.name}'s machine? All dispensers get a fresh load.`)) return;
+      try { await delRec(c.i); } catch (err) {} delete files[mkey(c.i)]; saveFiles(); await openPatient(c.i, true); netLine(); };
+    if (noteMsg) note(noteMsg.msg, noteMsg.bad);
+    history(); banner();
+  }
+  function download(o, name) { const a = document.createElement('a'), u = URL.createObjectURL(new Blob([JSON.stringify(o, null, 1)], { type: 'application/json' }));
+    a.href = u; a.download = name.replace(/[^\w.-]+/g, '_'); a.click(); setTimeout(() => URL.revokeObjectURL(u), 1500); }
+  async function history() {
+    const box = $('nzHist'); if (!box || !conn) return; const i = conn.i;
+    const [mr, sr] = await Promise.all([listRecs('mrec', i), listRecs('srec', i)]);
+    if (!$('nzHist') || !conn || conn.i !== i) return;
+    const srv = new Map(sr.map(r => [r.session, r])); mr.sort((a, b) => (b.started > a.started ? 1 : -1));
+    if (!mr.length) { box.innerHTML = '<span class="muted">No dose records yet.</span>'; return; }
+    box.innerHTML = mr.slice(0, 30).map(r => { const s = srv.get(r.session), gap = r.events.length - (s ? s.events.length : 0);
+      return `<div class="hist"><span><b>${esc(new Date(r.started).toLocaleString())}</b> · ${esc(r.nurse)}<br><span class="muted">${r.summary ? `${r.summary.taken} of ${r.summary.total} taken · ` : ''}${esc(r.status)} · ${r.events.length} events${gap > 0 ? ` · <span class="warn">network log is missing ${gap}</span>` : ' · network log in sync'}</span></span>
+        <button class="sm" data-s="${esc(r.session)}" data-a="v">View</button><button class="sm" data-s="${esc(r.session)}" data-a="d">Download</button></div>`; }).join('') + (mr.length > 30 ? `<p class="muted">${mr.length - 30} older records not shown.</p>` : '');
+    box.querySelectorAll('button').forEach(b => b.onclick = () => { const r = mr.find(x => x.session === b.dataset.s); if (!r) return;
+      if (b.dataset.a === 'd') download(r, `${r.machine}_dose_${r.started.slice(0, 16).replace(/:/g, '')}_${r.session}.json`); else showRecord(r, () => renderPatient()); });
+  }
+  async function showRecord(rec, onBack) {
+    view = 'record'; const v = await verifyRec(rec);
+    body().innerHTML = `<button class="sm" id="nzRB">◂ Back</button>
+      <div class="card ${v.ok ? '' : 'alert'}"><b>${v.ok ? '✓ Record intact' : '✗ Record NOT intact'}</b><br><span class="muted">${v.ok ? `${v.n} events, each linked to the one before by SHA-256. Final hash ${esc(String(v.final).slice(0, 16))}…` : esc(v.why)}</span></div>
+      ${rec.patient ? `<div class="card"><b>${esc(rec.patient.name)}</b> · DOB ${esc(rec.patient.dob)} · ${esc(rec.machine)}<br><span class="muted">Nurse: ${esc(rec.nurse)} · started ${esc(new Date(rec.started).toLocaleString())} · ${esc(rec.status)}${rec.summary ? ` · ${rec.summary.taken} of ${rec.summary.total} taken` : ''}</span></div>` : ''}
+      ${rec.rx ? `<h4>Prescription at the time</h4><div class="card">${rec.rx.map(r => `<div class="rx"><b>${esc(r.med)}</b> — ${esc(r.sig)} <span class="muted">· ${esc(r.rxNo)} · ${esc(r.prescriber)}</span></div>`).join('')}</div>` : ''}
+      <h4>Events</h4><div class="card">${(rec.events || []).map((e, k) => `<div class="ev${v.badAt === k ? ' err' : ''}"><b>#${e.n} ${esc(evLabel(e))}</b> <span class="muted">${esc(new Date(e.at).toLocaleTimeString())}</span>${e.img && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(e.img) ? `<img src="${e.img}" alt="dish camera frame">` : ''}</div>`).join('')}</div>`;
+    $('nzRB').onclick = onBack;
+  }
+  function evLabel(e) {
+    switch (e.kind) {
+      case 'session_start': return `Session started by ${e.nurse}: ${e.plan.length} pill(s) planned`;
+      case 'identity_confirmed': return `Nurse confirmed patient identity on camera (${e.name}, DOB ${e.dob})`;
+      case 'pill_requested': return `Pill ${e.pill} of ${e.of}: ${e.med} requested from dispenser #${e.dispenser} (attempt ${e.attempt})`;
+      case 'diverter': return `Diverter ${e.route}: ${e.med} — ${e.reason}`;
+      case 'retry': return `Retry: ${e.reason}`;
+      case 'pill_presented': return `Dish camera: ${e.dishCount} pill(s) in the dish (${e.med})`;
+      case 'nurse_confirm': return `Nurse: ${e.result === 'taken' ? 'patient TOOK' : 'patient did NOT take'} ${e.med}`;
+      case 'dish_cleared': return `Dish camera: dish empty after patient${e.result === 'taken' ? ' took the pill' : ' returned the pill'}`;
+      case 'pill_failed': return `Pill not delivered: ${e.reason}`;
+      case 'connection_lost': return 'Connection to the nurse lost — machine keeps recording, releases no new pills';
+      case 'connection_restored': return 'Connection restored — network log re-synced';
+      case 'power_restored': return `Power restored after an outage (last record before it: event #${e.lastBefore}). Session closed.`;
+      case 'session_end': return `Session ended: ${e.status} — ${e.taken} of ${e.total} taken`;
+      default: return e.kind;
+    }
+  }
+  $('nzVerFile').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    let rec; try { rec = JSON.parse(await f.text()); } catch (err) { note(`Could not read ${f.name}: ${err.message}`, true); return; }
+    showRecord(rec, () => renderFind()); };
+
+  /* --- witnessed dose */
+  async function startDose(plan, chk) {
+    const p = conn.p, sid = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    dish.pills = []; div.pend = []; div.pos = 'reject';
+    const rx = clone(conn.rx);
+    dose = { plan, idx: -1, idOk: false, done: false, taken: 0, binN: 0, offline: false, mq: Promise.resolve(), key: `${mkey(conn.i)}:${sid}`, rxByMed: Object.fromEntries(rx.map(r => [normMed(r.med), r])),
+      rec: { type: 'foamfeed-dose-record', v: 1, alg: 'SHA-256 hash chain (each event hashes the previous hash + its own content)', session: sid, machine: p.id, patient: { name: p.name, dob: p.dob, address: p.addr + (p.apt ? ` Apt ${p.apt}` : '') },
+        nurse: nurseId, rx, started: new Date().toISOString(), status: 'in progress', events: [] } };
+    if (FF.paused && $('btnPause')) $('btnPause').click();
+    mEvent('session_start', { nurse: nurseId, plan: plan.map(x => ({ med: x.med, dispenser: x.k + 1, rxNo: x.rxNo })), rxCheck: chk.units.map(u => ({ dispenser: u.k + 1, med: u.med, status: u.st })) });
+    renderDose();
+  }
+  function issue() {   // ask the machine for the next pill (or a retry of the same one)
+    const d = dose, it = d.plan[d.idx], sim = FF.sim;
+    d.req = { k: it.k, sim0: sim, t0: sim.t, dish: [], bin: [], allowedAt: null, lastArr: -1, tries: (d.req && d.req.idx === d.idx ? d.req.tries : 0) + 1, idx: d.idx, simWait: 0, lastSim: sim, lastT: sim.t };
+    it.st = 'disp'; dish.pills = [];
+    mEvent('pill_requested', { pill: d.idx + 1, of: d.plan.length, med: it.med, dispenser: it.k + 1, rxNo: it.rxNo, attempt: d.req.tries });
+    if (FF.BANK.n > 1) FF.bankCall(it.k, 1); else FF.feedReq(1);
+  }
+  function next() { const d = dose; d.idx++; d.prompt = null; d.req = null; if (d.idx >= d.plan.length) return endDose('complete'); if (d.offline) { renderDose(); return; } issue(); renderDose(); }
+  function machineTick() {   // machine-side: watch the current request until it settles, then present or retry
+    const d = dose; if (!d || d.done || !d.req || d.prompt || !machine.power) return;
+    const r = d.req, sim = FF.sim; if (!sim) return;
+    if (sim.onStep !== onStep) attach(sim);
+    r.simWait += sim === r.lastSim ? Math.max(0, sim.t - r.lastT) : 0; r.lastSim = sim; r.lastT = sim.t;
+    const queued = FF.BANKq.some(c => c.k === r.k), live = FF.BANK.n <= 1 || (FF.BANK.cur === r.k && !queued);
+    if (!live) { r.msg = `Switching the machine to dispenser #${r.k + 1}…`; return; }
+    const C = sim.ctrl, F = reqFeed(r, sim), pend = div.pend.some(a => a.k === r.k);
+    const settled = C && (C.reject || (F && C.state === 'idle' && !C.queue && !(C.needs && C.needs.length))) && !pend && (r.lastArr < 0 || sim.t - r.lastArr > SETTLE) && !FF.bankBusy();
+    r.msg = !F ? `Waiting for the machine… (machine time ${r.simWait.toFixed(1)} s)` : F.n ? 'Pill detected — routing it…' : `Feeding… (machine time ${r.simWait.toFixed(1)} s)`;
+    if (settled && (!F || sim.t - (F.tStop > 0 ? F.tStop : F.tDet > 0 ? F.tDet : F.t0) < SETTLE) && !C.reject) return;
+    if (settled) {
+      if (r.dish.length) { d.prompt = 'take'; r.closed = true; const it = d.plan[d.idx]; it.out = r.dish.length;
+        mEvent('pill_presented', { med: it.med, dishCount: r.dish.length, img: dishShot() }); renderDose(); return; }
+      const why = C.reject ? 'machine detected a double feed; the lot went to the reject bin' : r.bin.length ? `${r.bin.length} pill(s) sent to the reject bin (${r.bin[r.bin.length - 1].why})` : 'no pill came out';
+      if (C.reject && $('btnRejClr')) $('btnRejClr').click();
+      if (r.tries < MAX_TRIES && (r.bin.length || C.reject)) { mEvent('retry', { reason: why, attempt: r.tries + 1 }); d.retryMsg = why; issue(); renderDose(); return; }
+      if (r.bin.length || C.reject) { d.prompt = 'fail'; d.failWhy = why; mEvent('pill_failed', { reason: why, attempts: r.tries }); renderDose(); return; }
+    }
+    if (r.simWait > 30 && !d.slowShown) { d.prompt = 'slow'; d.slowShown = true; renderDose(); }
+  }
+  setInterval(() => { machineTick(); if (dose && view === 'dose') { const s = $('nzDisp'); if (s && dose.req && dose.req.msg) s.textContent = dose.req.msg; drawDish($('nzDish')); const ds = $('nzDiv'); if (ds) ds.innerHTML = divHtml(); } if (conn) banner(); }, 200);
+  const divHtml = () => `Diverter: <b class="${div.pos === 'allow' ? 'alw' : 'rej'}">${div.pos === 'allow' ? 'ALLOW → dish' : 'REJECT → bin'}</b> <span class="muted">(rests in REJECT)</span><br>Reject bin this session: <b>${dose ? dose.binN : 0}</b>${!machine.power ? '<br><span class="err">Machine has no power</span>' : ''}`;
+  function confirmPill(result) {
+    const d = dose, it = d.plan[d.idx]; it.st = result === 'taken' ? 'ok' : 'no'; if (result === 'taken') d.taken++;
+    mEvent('nurse_confirm', { result, med: it.med, dispenser: it.k + 1 });
+    dish.pills = []; mEvent('dish_cleared', { result, img: dishShot() });
+    d.slowShown = false; next();
+  }
+  function renderDose() {
+    view = 'dose'; const d = dose, p = conn.p, it = d.plan[d.idx];
+    let act = '';
+    if (!machine.power) act = `<div class="step err">Machine has no power</div><p>${esc(p.first)}'s machine went dark. The diverter springs back to REJECT, so nothing more can reach the dish. Its dose record up to the outage is stored on the machine.</p>
+        <div class="big"><button class="go" id="nzPwr">Power restored</button></div>`;
+    else if (d.offline) act = `<div class="step warn">Connection lost</div><p>The machine keeps recording on its own storage and will not release another pill until you are back.</p><div class="big"><button class="go" id="nzRecon">Reconnect</button></div>`;
+    else if (!d.idOk) act = `<div class="step">1 · Confirm the patient</div>
+        <label class="chk"><input type="checkbox" id="nzId"><span>On camera I confirmed this is <b>${esc(p.name)}</b>, date of birth <b>${esc(p.dob)}</b>.</span></label>
+        <div class="big"><button class="go" id="nzGo" disabled>Begin — pill 1 of ${d.plan.length}</button></div><div class="big"><button id="nzCancel">Cancel</button></div>`;
+    else if (d.done) act = `<div class="step">Dose ${esc(d.rec.status)}</div><p><b>${d.taken} of ${d.plan.length}</b> pills taken. ${d.binN ? `${d.binN} pill(s) went to the reject bin.` : ''}</p>
+        <div class="big"><button id="nzDlRec">Download dose record</button><button id="nzBackP">Back to ${esc(p.first)}</button></div>`;
+    else if (d.prompt === 'take') act = `<div class="step">Pill ${d.idx + 1} of ${d.plan.length} is in the dish</div><p><b>${esc(it.med)}</b> (dispenser #${it.k + 1}) — check it against the prescription: <span class="muted">${esc((d.rxByMed[normMed(it.med)] || {}).color || '')} ${esc(pillDesc((d.rxByMed[normMed(it.med)] || {}).pill))}</span></p>
+        ${it.out > 1 ? `<p class="err">⚠ The dish camera sees <b>${it.out}</b> pills. Only one may be taken; have the patient put the extra in the return slot.</p>` : ''}
+        <p>Watch ${esc(p.first)} take it.</p><div class="big"><button class="go" id="nzOk">✓ Taken</button><button class="bad" id="nzNo">✗ Not taken</button></div>`;
+    else if (d.prompt === 'fail') act = `<div class="step warn">Pill not delivered</div><p>${esc(d.failWhy)} — after ${d.req.tries} attempts.</p>
+        <div class="big"><button id="nzRetry">Try again</button><button class="bad" id="nzSkip">Skip this pill</button></div>`;
+    else if (d.prompt === 'slow') act = `<div class="step warn">No pill yet</div><p>Dispenser #${it.k + 1} has not released a pill after 30 s of machine time. It may be jammed or empty.</p>
+        <div class="big"><button id="nzWait">Keep waiting</button><button id="nzRetry">Try again</button><button class="bad" id="nzSkip">Skip</button></div>`;
+    else act = `<div class="step">Pill ${d.idx + 1} of ${d.plan.length}</div><p><b>${esc(it.med)}</b> (dispenser #${it.k + 1})${d.req && d.req.tries > 1 ? ` <span class="warn">· attempt ${d.req.tries} (${esc(d.retryMsg)})</span>` : ''}</p><p class="muted" id="nzDisp">${esc(d.req && d.req.msg || 'Dispensing…')}</p>`;
+    body().innerHTML = `<div class="vid"><span class="sil">🧓</span><span class="live"><i></i>LIVE · patient (simulated)</span>
+        <div class="me" id="nzMe">${cam ? '' : '👩‍⚕️'}<small>you → patient</small></div><div class="cap">${esc(p.name)} · ${esc(p.street)}</div>
+        ${!machine.power || d.offline ? `<div class="lost">${!machine.power ? '⚡ Machine offline (no power)' : '📡 Connection lost — reconnecting…'}</div>` : ''}</div>
+      <div style="display:flex;gap:6px;margin:6px 0"><button class="sm" id="nzCam">${cam ? 'Stop my webcam' : 'Use my webcam'}</button><span class="muted" style="align-self:center">Your camera is shown to the patient.</span></div>
+      <div class="dishrow"><canvas id="nzDish" width="240" height="160" aria-label="dish camera"></canvas><div class="divst" id="nzDiv">${divHtml()}</div></div>
+      ${act}
+      <ol class="plan">${d.plan.map((x, j) => `<li class="${j === d.idx && !d.done ? 'cur' : x.st === 'ok' ? 'ok' : x.st === 'no' || x.st === 'skip' ? 'no' : ''}">${esc(x.med)}${x.st === 'ok' ? ' ✓ taken' : x.st === 'no' ? ' ✗ not taken' : x.st === 'skip' ? ' — skipped' : ''}${x.out > 1 ? ` (${x.out} in dish)` : ''}</li>`).join('')}</ol>
+      ${d.done ? '' : `<details style="margin-top:8px"><summary class="muted">Test faults</summary><div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap"><button class="sm" id="nzFC"${d.offline || !machine.power ? ' disabled' : ''}>Simulate connection loss</button><button class="sm" id="nzFP"${!machine.power ? ' disabled' : ''}>Simulate power loss</button></div></details>
+        ${d.idOk ? '<button class="bad sm" id="nzStop" style="margin-top:8px">Stop dose</button>' : ''}`}<div id="nzNote" class="note muted"></div>`;
+    if (cam) { const v = document.createElement('video'); v.autoplay = true; v.muted = true; v.playsInline = true; v.srcObject = cam; $('nzMe').prepend(v); }
+    drawDish($('nzDish'));
+    const on = (id, f) => { const e = $(id); if (e) e.onclick = f; };
+    if ($('nzId')) $('nzId').onchange = e => { $('nzGo').disabled = !e.target.checked; };
+    on('nzGo', () => { d.idOk = true; mEvent('identity_confirmed', { name: p.name, dob: p.dob }); next(); });
+    on('nzCancel', () => { endDose('cancelled before any pill', true); dose = null; renderPatient(); });
+    on('nzOk', () => confirmPill('taken')); on('nzNo', () => confirmPill('not_taken'));
+    on('nzSkip', () => { FF.clearQueue(); try { $('dkStop').click(); } catch (e) {} d.plan[d.idx].st = 'skip'; d.slowShown = false; next(); });
+    on('nzRetry', () => { const C = FF.sim.ctrl; if (C && C.reject && $('btnRejClr')) $('btnRejClr').click(); FF.clearQueue(); try { $('dkStop').click(); } catch (e) {} d.prompt = null; d.slowShown = false; if (d.req) d.req.tries = 0; setTimeout(() => { issue(); renderDose(); }, 300); });
+    on('nzWait', () => { d.prompt = null; renderDose(); });
+    on('nzStop', () => { if (confirm('Stop this dose? Pills not yet released stay in the machine.')) endDose('stopped by nurse'); });
+    on('nzBackP', () => { dose = null; dish.pills = []; conn.sel = null; renderPatient(); });
+    on('nzDlRec', () => download(d.rec, `${d.rec.machine}_dose_${d.rec.started.slice(0, 16).replace(/:/g, '')}_${d.rec.session}.json`));
+    on('nzCam', toggleCam);
+    on('nzFC', () => { d.offline = true; mEvent('connection_lost', {}); renderDose(); });
+    on('nzRecon', async () => { d.offline = false; mEvent('connection_restored', {}); await d.mq; await syncServer(d); if (!d.req && !d.done && d.idOk && d.idx < d.plan.length) issue(); renderDose(); note('Reconnected. The network log now matches the record on the machine.'); });
+    on('nzFP', powerLoss); on('nzPwr', powerRestore);
+    banner();
+  }
+  function powerLoss() {   // the machine dies instantly: no more writes, belts stop, diverter springs to REJECT
+    const d = dose; machine.power = false; d.lastBefore = d.rec.events.length; d.offline = true;
+    FF.clearQueue(); try { $('dkStop').click(); } catch (e) {} if (!FF.paused && $('btnPause')) $('btnPause').click();
+    div.pos = 'reject'; for (const a of div.pend.splice(0)) d.binN++;
+    renderDose();
+  }
+  async function powerRestore() {   // the machine boots, finds its open record and closes it as interrupted
+    const d = dose; machine.power = true; if (FF.paused && $('btnPause')) $('btnPause').click();
+    const C = FF.sim.ctrl; if (C && C.reject && $('btnRejClr')) $('btnRejClr').click();
+    d.offline = false; mEvent('power_restored', { lastBefore: d.lastBefore }); dish.pills = [];
+    for (const x of d.plan) if (x.st === 'wait' || x.st === 'disp') x.st = 'skip';
+    await endDose('interrupted: power loss');
+    note('The machine came back up and closed the session as interrupted. Start a new dose for any pills still due.');
+  }
+  async function endDose(status, quiet) {
+    const d = dose; if (!d || d.done) return; d.done = true; d.prompt = null; if (d.req) d.req.closed = true; d.req = null;
+    FF.clearQueue(); if (status !== 'complete') { try { $('dkStop').click(); } catch (e) {} }
+    for (const x of d.plan) if (x.st === 'wait' || x.st === 'disp') x.st = 'skip';
+    d.rec.status = status; d.rec.summary = { taken: d.taken, total: d.plan.length, rejectBin: d.binN }; d.rec.ended = new Date().toISOString();
+    mEvent('session_end', { status, taken: d.taken, total: d.plan.length });
+    await d.mq; if (!d.offline) await syncServer(d);
+    conn.last = d.rec; saveBack();
+    if (!quiet && view === 'dose') renderDose();
+  }
+  async function toggleCam() {
+    if (cam) { cam.getTracks().forEach(t => t.stop()); cam = null; if (view === 'dose') renderDose(); return; }
+    try { cam = await navigator.mediaDevices.getUserMedia({ video: true, audio: false }); } catch (e) { note('Webcam not available: ' + e.message, true); return; }
+    if (view === 'dose') renderDose();
+  }
+
+  /* --- enter / exit */
+  async function enter() {
+    document.body.classList.add('nurse'); document.body.classList.remove('nzView');
+    if (!DIR || DIR.N !== cfg.N || DIR.seed !== cfg.seed) { DIR = null; netLine(); body().innerHTML = '<p class="muted">Building the simulated network…</p>'; await new Promise(r => setTimeout(r, 30)); buildDir(cfg.N, cfg.seed); }
+    netLine(); if (!nurseId) renderSignIn(); else if (dose && !dose.done) renderDose(); else if (conn) renderPatient(); else renderFind();
+  }
+  async function exit() {
+    if (dose && !dose.done) { if (!confirm('A witnessed dose is in progress. Stop it and leave?')) return; await endDose('aborted: nurse left the console', true); }
+    if (conn) await saveBack();
+    conn = null; dose = null; dish.pills = []; div.pend = []; machine.power = true; detach(); banner();
+    if (cam) { cam.getTracks().forEach(t => t.stop()); cam = null; }
+    if (stash) { try { FF.applySetup(stash); FF.fitAll(); FF.toast('Your own setup is back'); } catch (e) { FF.toast('Could not restore your setup: ' + e.message); } stash = null; }
+    document.body.classList.remove('nurse', 'nzView');
+  }
+  enterBtn.onclick = enter; $('nzExit').onclick = exit;
+  window.FFNurse = { enter, exit, search: q => search(q), patient: i => patient(i), medsOf: i => medsOf(i), rxGen: i => rxGen(i), machineId, idToIndex, openPatient, verifyRec,
+    get dir() { return DIR; }, get conn() { return conn; }, get dose() { return dose; }, get div() { return div; }, listRecs };
+})();
 </script>
 </body></html>
