@@ -2631,6 +2631,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     const G = ghostMesh(), IB = idleBelts(); gl.disable(gl.BLEND);
     for (let k = 0; k < BANK.n; k++) { if (k === BANK.cur) continue; const o = bankOff(k), M = m4.ident(); M[12] = o[0] - bo[0]; M[13] = o[1] - bo[1]; M[14] = o[2] - bo[2];
       if (G) draw(G, M, ROLECOL.static, 1, true); draw(IB[0], M, [1, 1, 1], 1, true); draw(IB[1], M, [1, 1, 1], 1, true);
+      for (const p of parts) if (IDLE_COL.has(p.role)) draw(p.mesh, M, ROLECOL[p.role] || ROLECOL.static, 1, true);   // drive wheels, gate train, motor in their own colours
       const u = BANK.units[k], sn = u && u.snap; if (sn && sn.p.length) { if (u._pmFor !== u.pill) { u._pm = pillMeshFor(u.pill); u._pmFor = u.pill; } const pm = u._pm;
         for (const q of sn.p) { const Mp = m4.fromQP([q[3], q[4], q[5], q[6]], [q[0] * 1e3 + M[12], q[1] * 1e3 + M[13], q[2] * 1e3 + M[14]]); draw(pm, Mp, hsv(q[7]), 1, false, true); } } }
     gl.enable(gl.BLEND); gl.depthMask(false);
@@ -3168,11 +3169,13 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   }
   let throatGL = null, dustGL = null, beamGL = null, ghostGL = null, ghostDirty = true;
   // idle dispensers are drawn as one merged mesh of every opaque part (one draw call each) plus their own hopper / shell
+  // coloured hardware is drawn per idle dispenser from parts[] (which also holds the generated cam wheels of an imported model)
+  const IDLE_COL = new Set(['cam', 'gate', 'safety', 'servo', 'link', 'worm', 'motor']);
   function ghostMesh() {
     if (!ghostDirty && ghostGL) return ghostGL; ghostDirty = false;
     freeMesh(ghostGL); ghostGL = null;
     const L = [];
-    for (const p of CAD.parts) { if (['hopper', 'shell', 'block', 'throat'].includes(p.role)) continue; const c = meshCache.get(p); if (!c || !c.vv || !c.tt.length) continue; L.push({ v: c.vv, t: c.tt }); }
+    for (const p of CAD.parts) { if (['hopper', 'shell', 'block', 'throat'].includes(p.role) || IDLE_COL.has(p.role)) continue; const c = meshCache.get(p); if (!c || !c.vv || !c.tt.length) continue; L.push({ v: c.vv, t: c.tt }); }
     if (!L.length) return null; const m = mergeMeshes(L);
     ghostGL = mkMesh(m.v, m.t, null, null, false); return ghostGL;
   }
