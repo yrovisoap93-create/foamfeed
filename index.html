@@ -4877,6 +4877,8 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
   const css = `
   #nzBtn{background:#1f4d3a;border-color:#3d8a68;color:#dff7ea;font-weight:600}
   body.nurse #bar,body.nurse #dock,body.nurse #mtabs,body.nurse #hint{display:none!important}
+  @media (min-width:901px){ body.nurse #app{grid-template-columns:440px 1fr 0px} body.nurse #app>aside{visibility:hidden;overflow:hidden;padding:0;border:0} }
+  @media (max-width:900px){ body.nurse #app>aside{display:none!important} }
   #nz{position:fixed;left:0;top:0;bottom:0;width:440px;z-index:40;background:#141920;border-right:1px solid #2f3846;display:none;flex-direction:column;font-size:14px;color:#e2e8f0;box-shadow:6px 0 24px #0007}
   body.nurse #nz{display:flex}
   #nz header{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid #2a303b;background:#18202b}
@@ -4960,14 +4962,14 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
   @media (min-width:901px){ #nzViewBtn{display:none} }`;
   const st = document.createElement('style'); st.textContent = css; document.head.appendChild(st);
   const nz = document.createElement('div'); nz.id = 'nz'; nz.setAttribute('role', 'dialog'); nz.setAttribute('aria-label', 'Nurse console');
-  nz.innerHTML = `<header><b>🩺 Nurse console</b><span class="muted" id="nzWho"></span><button class="sm" id="nzViewBtn" title="show the machine">Machine ▸</button><button class="sm" id="nzExit" title="leave the nurse console and get your own setup back">Exit</button></header>
+  nz.innerHTML = `<header><b>🩺 Nurse console</b><span class="muted" id="nzWho"></span><button class="sm" id="nzViewBtn" title="show the machine">Machine ▸</button><button class="sm" id="nzExit" title="engineering: the full simulator with every technical setting (your own setup comes back)">⚙ Engineering</button></header>
     <div class="net" id="nzNet"></div><div class="body" id="nzBody"></div><input type="file" id="nzVerFile" accept=".json,application/json" style="display:none">`;
   document.body.appendChild(nz);
   const ban = document.createElement('div'); ban.id = 'nzBan'; document.body.appendChild(ban);
   const back = document.createElement('button'); back.id = 'nzBack'; back.textContent = '🩺 Back to console'; document.body.appendChild(back);
   back.onclick = () => document.body.classList.remove('nzView');
   $('nzViewBtn').onclick = () => document.body.classList.add('nzView');
-  const enterBtn = document.createElement('button'); enterBtn.id = 'nzBtn'; enterBtn.textContent = '🩺 Nurse'; enterBtn.title = 'nurse console: look up a patient on the simulated network and give a witnessed dose from their machine';
+  const enterBtn = document.createElement('button'); enterBtn.id = 'nzBtn'; enterBtn.textContent = '🩺 Nurse console'; enterBtn.title = 'nurse console: look up a patient on the simulated network and give a witnessed dose from their machine';
   ($('bar') || document.body).appendChild(enterBtn);
 
   let stash = null, conn = null, view = 'find', lastQ = '', dose = null, connecting = false, noteMsg = null, cam = null;
@@ -5289,8 +5291,9 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
   }
 
   /* --- enter / exit */
+  const relayout = () => setTimeout(() => window.dispatchEvent(new Event('resize')), 0);
   async function enter() {
-    document.body.classList.add('nurse'); document.body.classList.remove('nzView');
+    document.body.classList.add('nurse'); document.body.classList.remove('nzView'); relayout();
     if (!DIR || DIR.N !== cfg.N || DIR.seed !== cfg.seed) { DIR = null; netLine(); body().innerHTML = '<p class="muted">Building the simulated network…</p>'; await new Promise(r => setTimeout(r, 30)); buildDir(cfg.N, cfg.seed); }
     netLine(); if (!nurseId) renderSignIn(); else if (dose && !dose.done) renderDose(); else if (conn) renderPatient(); else renderFind();
   }
@@ -5300,9 +5303,12 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
     conn = null; dose = null; dish.pills = []; div.pend = []; machine.power = true; detach(); banner();
     if (cam) { cam.getTracks().forEach(t => t.stop()); cam = null; }
     if (stash) { try { FF.applySetup(stash); FF.fitAll(); FF.toast('Your own setup is back'); } catch (e) { FF.toast('Could not restore your setup: ' + e.message); } stash = null; }
-    document.body.classList.remove('nurse', 'nzView');
+    document.body.classList.remove('nurse', 'nzView'); relayout();
   }
   enterBtn.onclick = enter; $('nzExit').onclick = exit;
+  // the nurse console is the front door; the engineering simulator sits behind the ⚙ Engineering button
+  // (open the page with ?engineer to start in the simulator)
+  if (!new URLSearchParams(location.search).has('engineer')) enter();
   window.FFNurse = { enter, exit, search: q => search(q), patient: i => patient(i), medsOf: i => medsOf(i), rxGen: i => rxGen(i), machineId, idToIndex, openPatient, verifyRec,
     get dir() { return DIR; }, get conn() { return conn; }, get dose() { return dose; }, get div() { return div; }, listRecs };
 })();
