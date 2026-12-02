@@ -2269,7 +2269,136 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
       for (let b = 0; b < 2; b++) { const cv = cl.vis[b], tc = cl.touched[b], dn = cl.dent[b]; for (let c = 0; c < cv.length; c++) { if (!tc[c]) cv[c] *= kr; else tc[c] = 0; dn[c] *= kd; } }
     }
   }
-  return { createSim, gelTackFactor, gateStroke, safetyAutoPush, safetyWidth, gateBlockTimeOpen, exitPlan, exitModel, pctl: (a, p) => pct(a, p), gateTravelFor, rayTri, dustUpdate, dustLand, dustRayY, dustGateDown, dustMovers, beltPoint, newCtrl, newSensor, sensorGeom, triGrid, autoGap, singFrame, dustCover, dustAgg, feedStats, PILL_MATS, DUST_KAPPA, throatMesh, normThroat, THROAT0, frontProfile, uMap, setGeom0, glassMesh, glassBoxes, xformShell, shellMap, shellPart, cutBeltSlot, normGeom, GEOM0, vShift, CSET_T, GLASS, texH, makePillType, foamStress, foamFromPreset, FOAMS, shore00ToE, EToShore00, DEFAULTS, normSpec, buildBeltTables, depthFn, rng, closestPtTri };
+
+  /* ---------------------------------------------------------------- feed tuner: one headless trial
+     Used by the in-page tuner (web workers) and foamfeed-bench/tune.js (node), so humans and AI agents score settings
+     exactly the same way. spec = machine snapshot exported by the app (benchSpec); soft = software settings under test
+     { rpm, vib: { on, freq, accel_g }, ctrl: { ...controller keys } }; o = { seed, load, doses, rh, settle_s, gap_s }.
+     Each dose asks for ONE pill and waits until the controller is idle again (witnessed-dose pacing). Ground truth per
+     dose = pills that physically passed the gate (delivered) or went round it (escaped); the machine's own view = its
+     feed record + lot rejects. A double the machine did not notice is the dangerous case. */
+  function specDecode(o) {   // file form: typed arrays stored as { $ta: 'Float32Array', b64 } (works in node and browsers)
+    if (Array.isArray(o)) return o.map(specDecode);
+    if (!o || typeof o !== 'object' || ArrayBuffer.isView(o)) return o;
+    if (o.$ta) { const bin = typeof atob === 'function' ? Uint8Array.from(atob(o.b64), c => c.charCodeAt(0)) : Uint8Array.from(Buffer.from(o.b64, 'base64'));
+      const T = { Float32Array, Float64Array, Uint32Array, Int32Array, Uint8Array, Int8Array, Uint16Array, Int16Array }[o.$ta]; return new T(bin.buffer, bin.byteOffset, bin.byteLength / T.BYTES_PER_ELEMENT); }
+    const r = {}; for (const k in o) r[k] = specDecode(o[k]); return r;
+  }
+  const TUNE_CTRL_KEYS = ['ramp_ms', 'stop_delay_ms', 'timeout_s', 'gap_ms', 'vib_with_motor', 'trigger', 'backup', 'backup_mm', 'backup_mm_s', 'backlash_deg', 'gate_close_ms', 'gate_wait_s', 'wait_gate', 'snap_on_double', 'release_wait_s', 'gate_open_on', 'probe_check', 'stack_tol_pct', 'min_gap_mm', 'gate_lead_ms', 'vib_s1', 'clear_max_s', 'clear_retries', 'safety_on', 'safety_auto', 'safety_push_mm', 'safety_margin_mm', 'safety_speed_mm_s'];
+  function tuneTrial(spec, soft, o) {
+    o = Object.assign({ seed: 1, load: 20, doses: 8, rh: null, settle_s: 0.6, gap_s: 0.6 }, o || {}); soft = soft || {};
+    const w0 = Date.now(), cp = x => x == null ? x : JSON.parse(JSON.stringify(x));
+    if (spec.geom0) setGeom0(spec.geom0);
+    const opts = Object.assign({}, spec.opts, { seed: o.seed, glass: false }); opts.params = Object.assign({}, opts.params, { restSleep: false });
+    if (o.pill) { const b = Object.assign({}, opts.pill); for (const k of ['fri', 'tack', 'name', 'safety_push_mm', 'tack0']) delete b[k]; opts.pill = Object.assign(b, { L: o.pill.W, T: o.pill.W, edge: 0.8, mat: 'pressed' }, o.pill); }   // tune for another pill on the same machine
+    const sim = createSim(spec.cad, opts); sim.dustFx = null;   // airborne dust specks are display only (the belt dust film stays)
+    for (const k in spec.P) if (k !== 'rpm' && k !== 'dt') sim.P[k] = cp(spec.P[k]);
+    sim.P.vib = Object.assign({}, spec.P.vib, soft.vib ? { on: soft.vib.on ?? spec.P.vib.on, freq: soft.vib.freq ?? spec.P.vib.freq, accel_g: soft.vib.accel_g ?? spec.P.vib.accel_g } : {});
+    if (spec.tex) sim.tex = spec.tex;
+    if (spec.xp && spec.xp.length) sim.setExtraParts(spec.xp.map(q => Object.assign({}, q, { grid: null })));
+    if (spec.sing) sim.setSingulator(spec.sing);
+    Object.assign(sim.foam, spec.foam || {});
+    if (spec.hum && sim.hum) Object.assign(sim.hum, spec.hum);
+    const rh = o.rh ?? spec.pillRH; if (rh != null) { sim.setPillRH(rh); if (sim.hum) sim.hum.rh = sim.hum.amb = sim.hum.des = rh; }
+    // controller exactly as the app's applyCtrl builds it
+    const c = Object.assign({}, spec.ctrl, soft.ctrl || {});
+    const C = sim.ctrl = newCtrl({ trigger: c.trigger, sensors: c.sensors.map(x => Object.assign({}, x)) });
+    for (const k of TUNE_CTRL_KEYS) if (c[k] !== undefined) C[k] = c[k];
+    c.sensors.forEach((x, i) => { for (const k of ['on', 'zone', 'pos_mm', 'up_mm', 'below_mm', 'side_mm', 'axis', 'beam_mm', 'response_ms', 'min_block_ms', 'min_clear_ms', 'count_on']) if (x[k] !== undefined) C.sensors[i][k] = x[k]; });
+    if (sim.safety) { const s = sim.safety, tp = opts.pill && opts.pill.safety_push_mm; s.speed = Math.max(1, c.safety_speed_mm_s ?? 50) * 1e-3; s.auto = tp == null ? safetyAutoPush(sim, (c.safety_margin_mm ?? 1) * 1e-3) : null; s.push = s.auto ? s.auto.push : Math.max(0, tp) * 1e-3; s.max = (s.prof.w.length - 1) * s.prof.dy; }
+    if (sim.gate) { const g = sim.gate, st = Math.min(c.gate_stroke_mm ?? 17, (g.link.wall || 99) - (g.base || 0)); g.strokeMM = st; g.travel = gateTravelFor(g, (g.base || 0) + st); g.speed = c.gate_speed; }
+    C.mode = 'feed'; C.rpmRun = soft.rpm ?? spec.rpm ?? 12; C.lock_on_reject = false; sim.P.rpm = 0; C.mRpm = 0; sim.vibEnv = 0;
+    sim.addPills(o.load);
+    while (sim.t < o.settle_s) sim.step(50);
+    const st = sim.stats, B = sim.bodies, res = [], tout = (c.timeout_s ?? 15) + 3;
+    const inside = () => { let n = 0; for (let i = 0; i < B.n; i++) if (B.alive[i] && B.exitT[i] < 0) n++; return n; };
+    let ranOut = false;
+    for (let d = 0; d < o.doses; d++) {
+      if (inside() < 2) { ranOut = true; break; }
+      const dl0 = st.delivered || 0, es0 = st.escaped || 0, ex0 = st.dispensed, r0 = C.rejects || 0, f0 = C.feeds.length, ts = sim.t;
+      C.needs.push(1); C.queue++;
+      let started = false;
+      while (sim.t < ts + tout && !st.nanFlag) { sim.step(50); if (C.feeds.length > f0) started = true; if (started && C.state === 'idle' && C.queue === 0) break; }
+      const te = sim.t + o.gap_s; while (sim.t < te && !st.nanFlag) sim.step(50);
+      const F = C.feeds[f0] || null, out = (st.delivered || 0) - dl0, esc = (st.escaped || 0) - es0, rej = (C.rejects || 0) - r0, seen = F ? F.n + (F.over || 0) : 0;
+      res.push({ out, esc, exits: st.dispensed - ex0, machine: seen, rejects: rej, detected: rej > 0 || seen > 1 || !!(F && F.slipped), timeout: !F || !!F.timeout, ttp: F && F.tDet > 0 ? +(F.tDet - F.t0).toFixed(3) : null });
+      if (st.nanFlag) break;
+    }
+    const n = res.length, cnt = f => res.filter(f).length, tt = res.map(r => r.ttp).filter(x => x != null);
+    return { n, singles: cnt(r => r.out === 1 && !r.esc), doubles: cnt(r => r.out > 1), undetected: cnt(r => r.out > 1 && !r.detected), jams: cnt(r => r.out === 0 && !r.esc), escaped: cnt(r => r.esc > 0),
+      falseRejects: cnt(r => r.out === 1 && r.rejects > 0), ttp_sum: tt.reduce((a, b) => a + b, 0), ttp_n: tt.length, ranOut, nan: !!st.nanFlag, simT: +sim.t.toFixed(2), wall_s: (Date.now() - w0) / 1000, seed: o.seed, doses: res };
+  }
+  /* score (lower is better), from summed trial counts: an unnoticed double (2+ pills reach the patient) costs most, then
+     any double, then pills going round the gate, jams/no pill, false double alarms (wasted pill), and finally slowness */
+  const TUNE_W = { undetected: 1000, doubles: 300, escaped: 300, jams: 100, falseRejects: 20, ttp_s: 1 };
+  function tuneScore(a) {
+    const n = Math.max(1, a.n), ttp = a.ttp_n ? a.ttp_sum / a.ttp_n : 30;
+    return +((TUNE_W.undetected * a.undetected + TUNE_W.doubles * a.doubles + TUNE_W.escaped * a.escaped + TUNE_W.jams * a.jams + TUNE_W.falseRejects * a.falseRejects) / n + TUNE_W.ttp_s * ttp).toFixed(3);
+  }
+  function tuneSum(list) { const a = { n: 0, singles: 0, doubles: 0, undetected: 0, jams: 0, escaped: 0, falseRejects: 0, ttp_sum: 0, ttp_n: 0, trials: 0, nan: 0, ranOut: 0 };
+    for (const r of list) { for (const k of ['n', 'singles', 'doubles', 'undetected', 'jams', 'escaped', 'falseRejects', 'ttp_sum', 'ttp_n']) a[k] += r[k]; a.trials++; if (r.nan) a.nan++; if (r.ranOut) a.ranOut++; }
+    a.ttp_mean = a.ttp_n ? +(a.ttp_sum / a.ttp_n).toFixed(3) : null; a.score = tuneScore(a); return a; }
+
+  /* tuner search space: software settings only (what firmware can change on a real machine) */
+  const TUNE_SPACE = [
+    { key: 'rpm', label: 'Belt speed (rpm)', min: 4, max: 24, step: 0.5, on: true },
+    { key: 'vib.on', label: 'Vibrator on', bool: true },
+    { key: 'vib.accel_g', label: 'Vibration strength (g)', min: 0.1, max: 1.5, step: 0.05, on: true },
+    { key: 'vib.freq', label: 'Vibration frequency (Hz)', min: 20, max: 120, step: 1, on: true },
+    { key: 'ctrl.ramp_ms', label: 'Belt ramp-up (ms)', min: 0, max: 300, step: 5, on: true },
+    { key: 'ctrl.stop_delay_ms', label: 'Stop delay after the count (ms)', min: 0, max: 200, step: 5, on: true },
+    { key: 'ctrl.gate_lead_ms', label: 'Gate lead (ms)', min: 0, max: 200, step: 5, on: true },
+    { key: 'ctrl.gate_close_ms', label: 'Gate close delay (ms)', min: 0, max: 60, step: 1 },
+    { key: 'ctrl.gate_speed', label: 'Gate servo speed', min: 0.05, max: 0.5, step: 0.01 },
+    { key: 'ctrl.vib_with_motor', label: 'Vibrate while the belts run', bool: true },
+    { key: 'ctrl.vib_s1', label: 'Vibrate until S1 sees a pill', bool: true },
+    { key: 'ctrl.backup', label: 'Back the belts up after each dose', bool: true },
+    { key: 'ctrl.snap_on_double', label: 'Snap the gate shut on a double', bool: true },
+    { key: 'ctrl.probe_check', label: 'S1 nose-to-tail double check', bool: true }];
+  const TUNE_PRESETS = { quick: { N: 12, S1: 1, K: 4, M: 4, S2: 3, S3: 6 }, standard: { N: 24, S1: 2, K: 6, M: 6, S2: 4, S3: 10 }, thorough: { N: 40, S1: 2, K: 8, M: 8, S2: 6, S3: 16 } };
+  const tGet = (o, key) => key.split('.').reduce((a, k) => a == null ? a : a[k], o);
+  const tSet = (o, key, v) => { const ks = key.split('.'); let a = o; for (let i = 0; i < ks.length - 1; i++) a = a[ks[i]] || (a[ks[i]] = {}); a[ks[ks.length - 1]] = v; };
+  // 95 % Wilson upper bound on a rate: "with k of n doses bad we are 95 % sure the true rate is below this"
+  function wilsonUB(k, n) { if (!n) return 1; const z = 1.96, p = k / n, d = 1 + z * z / n, c = p + z * z / (2 * n), s = z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)); return Math.min(1, (c + s) / d); }
+  /* successive-halving search with common random numbers (every candidate meets the same seeds):
+     A) base + N Latin-hypercube candidates on S1 seeds; B) best K + M mutants of the best two, up to S2 seeds;
+     C) best two + base, up to S3 seeds. runJob(soft, { seed }) -> Promise<trial>; jobs run `workers` at a time. */
+  async function tuneSearch(cfg, runJob) {
+    const P = Object.assign({}, TUNE_PRESETS[cfg.preset || 'quick'] || TUNE_PRESETS.quick, cfg.plan || {});
+    const space = TUNE_SPACE.filter(s => (cfg.params || TUNE_SPACE.filter(x => x.on).map(x => x.key)).includes(s.key)).map(s => Object.assign({}, s, (cfg.ranges || {})[s.key] || {}));
+    const R = rng(cfg.seed || 7), base = JSON.parse(JSON.stringify(cfg.base || {})), seeds = Array.from({ length: P.S3 }, (_, i) => 101 + i * 37);
+    const snap = (s, v) => s.bool ? !!v : Math.min(s.max, Math.max(s.min, Math.round((v - s.min) / s.step) * s.step + s.min));
+    const make = vals => { const soft = JSON.parse(JSON.stringify(base)); space.forEach((s, j) => { const v = snap(s, vals[j]); tSet(soft, s.key, s.bool ? v : +v.toFixed(4)); }); return soft; };
+    const cands = [{ id: 0, name: 'current settings', soft: base, trials: [], base: true }];
+    const perm = n => { const a = Array.from({ length: n }, (_, i) => i); for (let i = n - 1; i > 0; i--) { const j = Math.floor(R() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+    const lhs = space.map(() => perm(P.N));
+    for (let i = 0; i < P.N; i++) cands.push({ id: cands.length, name: `candidate ${cands.length}`, soft: make(space.map((s, j) => s.bool ? R() < 0.5 : s.min + (lhs[j][i] + R()) / P.N * (s.max - s.min))), trials: [] });
+    let stop = false; const jobsDone = { n: 0, total: 0 }, t0 = Date.now();
+    const agg = c => { const a = tuneSum(c.trials); a.doubleUB = +wilsonUB(a.doubles, a.n).toFixed(4); a.undetUB = +wilsonUB(a.undetected, a.n).toFixed(4); a.jamUB = +wilsonUB(a.jams, a.n).toFixed(4); return a; };
+    const rank = list => list.map(c => (c.sum = agg(c), c)).sort((a, b) => a.sum.score - b.sum.score);
+    const report = stage => cfg.onProgress && cfg.onProgress({ stage, done: jobsDone.n, total: jobsDone.total, elapsed_s: (Date.now() - t0) / 1000, ranking: rank(cands.filter(c => c.trials.length)).slice(0, 12).map(view) });
+    const view = c => ({ id: c.id, name: c.name, base: !!c.base, soft: c.soft, values: Object.fromEntries(space.map(s => [s.key, tGet(c.soft, s.key)])), sum: c.sum, seeds: c.trials.map(t => t.seed) });
+    async function run(list, nSeeds, stage) {
+      const jobs = []; for (const c of list) for (const sd of seeds.slice(0, nSeeds)) if (!c.trials.some(t => t.seed === sd)) jobs.push([c, sd]);
+      jobsDone.total += jobs.length; report(stage);
+      let k = 0; const W = Math.max(1, cfg.workers || 1);
+      await Promise.all(Array.from({ length: W }, async () => { while (k < jobs.length && !stop && !(cfg.shouldStop && cfg.shouldStop())) { const [c, sd] = jobs[k++];
+        try { const r = await runJob(c.soft, Object.assign({}, cfg.trial || {}, { seed: sd })); c.trials.push(r); } catch (e) { c.err = String(e && e.message || e); }
+        jobsDone.n++; report(stage); } }));
+      if (cfg.shouldStop && cfg.shouldStop()) stop = true;
+    }
+    await run(cands, P.S1, 'A · screening');
+    if (!stop) { const top = rank(cands.filter(c => !c.base)).slice(0, P.K), muts = [];
+      for (let m = 0; m < P.M; m++) { const par = top[m % Math.min(2, top.length)]; if (!par) break; const soft = JSON.parse(JSON.stringify(par.soft));
+        for (const s of space) { if (s.bool) { if (R() < 0.15) tSet(soft, s.key, !tGet(soft, s.key)); } else tSet(soft, s.key, +snap(s, tGet(soft, s.key) + (R() * 2 - 1) * 0.15 * (s.max - s.min)).toFixed(4)); }
+        muts.push({ id: cands.length + m, name: `refined from ${par.name}`, soft, trials: [] }); }
+      cands.push(...muts); await run([cands[0], ...top, ...muts], P.S2, 'B · refining'); }
+    if (!stop) { const best = rank(cands.filter(c => !c.base && c.trials.length >= P.S2)).slice(0, 2); await run([cands[0], ...best], P.S3, 'C · confirming'); }
+    const ranking = rank(cands.filter(c => c.trials.length)), finals = ranking.filter(c => c.trials.length >= P.S3);
+    const best = (finals.length ? finals : ranking)[0], baseC = cands[0];
+    return { stopped: stop, plan: P, space: space.map(s => s.key), seeds, elapsed_s: (Date.now() - t0) / 1000, jobs: jobsDone.n, best: best ? view(best) : null, base: baseC.trials.length ? view(baseC) : null, ranking: ranking.slice(0, 20).map(view) };
+  }
+  return { createSim, gelTackFactor, tuneSearch, TUNE_SPACE, TUNE_PRESETS, wilsonUB, tuneTrial, tuneScore, tuneSum, specDecode, TUNE_W, gateStroke, safetyAutoPush, safetyWidth, gateBlockTimeOpen, exitPlan, exitModel, pctl: (a, p) => pct(a, p), gateTravelFor, rayTri, dustUpdate, dustLand, dustRayY, dustGateDown, dustMovers, beltPoint, newCtrl, newSensor, sensorGeom, triGrid, autoGap, singFrame, dustCover, dustAgg, feedStats, PILL_MATS, DUST_KAPPA, throatMesh, normThroat, THROAT0, frontProfile, uMap, setGeom0, glassMesh, glassBoxes, xformShell, shellMap, shellPart, cutBeltSlot, normGeom, GEOM0, vShift, CSET_T, GLASS, texH, makePillType, foamStress, foamFromPreset, FOAMS, shore00ToE, EToShore00, DEFAULTS, normSpec, buildBeltTables, depthFn, rng, closestPtTri };
 });
 </script>
 <script>/* FoamFeed app: WebGL2 renderer + UI around engine.js (FF) */
@@ -3011,7 +3140,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   $('dtSel').onchange = e => { S.dtMode = +e.target.value; applyParams(); };
   $('btnExport').onclick = () => { const ex = sim.stats.exits.map(e => `${e.t.toFixed(4)},${e.id}`); const blob = new Blob(['t_s,pill_id\n' + ex.join('\n')], { type: 'text/csv' }); dlBlob(blob, 'dispense_log.csv'); };
   function dlBlob(blob, name) { const a = document.createElement('a'), u = URL.createObjectURL(blob); a.href = u; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(u), 1500); }
-  function setupObj() { return { S, adv, foam: sim.foam, texture: { cells: Array.from(TEX.cells), ridge: TEX.ridge, groove: TEX.groove, len: TEX.len }, camProfile: CAD.cam.custom ? CAD.cam.profile : null, hopper: hopRaw ? { name: hopRaw.name, v: b64enc(hopRaw.v), t: b64enc(hopRaw.t), offset: ['hopDx', 'hopDy', 'hopDz'].map(id => +$(id).value || 0) } : null, parts: XP.map(p => ({ name: p.name, unit: p.unit, pos: p.pos, rot: p.rot, sc: p.sc, mu: p.mu, rest: p.rest, solid: p.solid, count: p.count, col: p.col, alpha: p.alpha, v: b64enc(p.raw.v), t: b64enc(p.raw.t) })), model: MD.applied ? MD.rows.map(r => ({ name: r.name, role: r.role, v: b64enc(r.v), t: b64enc(r.t) })) : null }; }
+  function setupObj() { return { S, adv, medLib: window.FFTune ? FFTune.library() : undefined, foam: sim.foam, texture: { cells: Array.from(TEX.cells), ridge: TEX.ridge, groove: TEX.groove, len: TEX.len }, camProfile: CAD.cam.custom ? CAD.cam.profile : null, hopper: hopRaw ? { name: hopRaw.name, v: b64enc(hopRaw.v), t: b64enc(hopRaw.t), offset: ['hopDx', 'hopDy', 'hopDz'].map(id => +$(id).value || 0) } : null, parts: XP.map(p => ({ name: p.name, unit: p.unit, pos: p.pos, rot: p.rot, sc: p.sc, mu: p.mu, rest: p.rest, solid: p.solid, count: p.count, col: p.col, alpha: p.alpha, v: b64enc(p.raw.v), t: b64enc(p.raw.t) })), model: MD.applied ? MD.rows.map(r => ({ name: r.name, role: r.role, v: b64enc(r.v), t: b64enc(r.t) })) : null }; }
   $('btnSave').onclick = () => { S.bank = bankSave(); const o = setupObj(); const blob = new Blob([JSON.stringify(o, null, 1)], { type: 'application/json' }); dlBlob(blob, 'foamfeed_setup.json'); idbPut(o); };
   $('fileLoad').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return;   // cleared first: the same file can be picked again
     let o; try { o = JSON.parse(await f.text()); } catch (err) { saveNote(`Could not read ${f.name}: not a valid setup file (${err.message}). Nothing was changed.`, true); return; }
@@ -3022,6 +3151,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   function checkSetup(o) { if (!o || typeof o !== 'object' || !o.S || typeof o.S !== 'object') throw new Error('this is not a FoamFeed setup file');
     if (o.S.foamName != null && !FFx.FOAMS[o.S.foamName]) throw new Error(`unknown foam "${o.S.foamName}" (known: ${Object.keys(FFx.FOAMS).join(', ')})`); }
   function applySetup(o) { if (o.foam && o.foam.cset == null) { delete o.foam.kc; delete o.foam.ks; delete o.foam.fperm; } if (o.adv) { delete o.adv.fperm; if (o.adv.cset == null) { delete o.adv.kc; delete o.adv.ks; } } checkSetup(o);
+    if (o.medLib && window.FFTune) try { FFTune.importLibrary(o.medLib); } catch (e) { console.warn('medication profiles in this file were not loaded:', e); }   // merged by profile id
     try { dustLedgerTick(); } catch (e) {}   // fold the old run's dust into the old unit before the bank is replaced
     delete S.bank; Object.assign(S, o.S); delete S.glass; Object.assign(adv, o.adv || {});
     if (S.bank) bankLoad(S.bank); else if (typeof bankReset === 'function') bankReset();   // a file without a bank must not keep our dispensers
@@ -3451,7 +3581,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     if (n === 1) { const q = BANK.q; BANK.q = []; for (const c of q) if (c.k === 0) feedReq(c.n); }   // one dispenser: bankStep no longer runs, so its calls go straight to it
     else BANK.q = BANK.q.filter(c => c.k < n);
     S.bank = bankSave(); bankUI(); fitAll(); }
-  function bankSave() { return { n: BANK.n, cols: BANK.cols, pitchX: BANK.pitchX, pitchY: BANK.pitchY, cur: BANK.cur, units: BANK.units.slice(0, 32).map((u, k) => ({ med: u.med, rx: u.rx || null, pill: k === BANK.cur ? S.pill : u.pill, count: k === BANK.cur ? S.count : u.count, dustL: u.dustL || null, snap: k === BANK.cur ? (sim ? snapPills(sim) : null) : u.snap, soft: k === BANK.cur ? softGet() : (u.soft || null) })) }; }   // every dispenser ever set up (all 32), so shrinking the bank and growing it back loses nothing
+  function bankSave() { return { n: BANK.n, cols: BANK.cols, pitchX: BANK.pitchX, pitchY: BANK.pitchY, cur: BANK.cur, units: BANK.units.slice(0, 32).map((u, k) => ({ med: u.med, rx: u.rx || null, pill: k === BANK.cur ? S.pill : u.pill, count: k === BANK.cur ? S.count : u.count, dustL: u.dustL || null, snap: k === BANK.cur ? (sim ? snapPills(sim) : null) : u.snap, soft: k === BANK.cur ? softGet() : (u.soft || null), prof: u.prof || null })) }; }   // every dispenser ever set up (all 32), so shrinking the bank and growing it back loses nothing
   let settleJob = null;   // background settling of an idle dispenser's first load (settleStep)
   function bankLoad(b) { if (!b) return; BANK.q = []; settleJob = null; BANK.cols = b.cols || 8; BANK.pitchX = b.pitchX || 50; BANK.pitchY = b.pitchY || 110; BANK.units = (b.units || []).map((u, k) => Object.assign(newUnit(k), u)); BANK.n = Math.max(1, Math.min(32, b.n || BANK.units.length || 1)); while (BANK.units.length < BANK.n) BANK.units.push(newUnit(BANK.units.length));
     BANK.cur = Math.min(b.cur || 0, BANK.n - 1); const u = BANK.units[BANK.cur]; S.pill = JSON.parse(JSON.stringify(u.pill)); S.count = u.count; if (u.soft) { softApply(u.soft); if (window.FFLogic) setTimeout(() => FFLogic.load(JSON.parse(JSON.stringify(u.soft.logic || FFLogic.save()))), 0); } }
@@ -3823,7 +3953,43 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   $('vibDir').onchange = e => { S.vib.axis = e.target.value; applyVib(); };
 
   // test hooks
-  window.__FF = { applySetup: o => applySetup(o), checkSetup: o => checkSetup(o), snapshot: () => { S.bank = bankSave(); return JSON.parse(JSON.stringify(setupObj())); }, bankSave: () => JSON.parse(JSON.stringify(bankSave())), bankCall: (k, n) => bankCall(k, n), bankBusy: () => bankBusy(), activate: k => activate(k), pillsLeft: k => pillsLeft(k), pillLabel: p => pillLabel(p), mergePill: (a, b) => mergePill(a, b), toast: m => toast(m), fitAll: () => fitAll(), get paused() { return !!S.paused; }, get BANKq() { return BANK.q; }, clearQueue: () => { BANK.q = []; },
+
+  /* ---------------------------------------------------------------- feed tuner support
+     benchSpec(): everything a headless trial needs to rebuild THIS machine exactly as newSim + applyParams do (CAD with
+     the imported model, frame, foam, texture, extra parts, singulator, humidity, controller). Typed arrays are kept for
+     web workers; specEncode() turns them into { $ta, b64 } so the spec can be saved as a file for foamfeed-bench/tune.js. */
+  function plainCopy(o, depth) {
+    if (o == null || typeof o !== 'object') return typeof o === 'function' ? undefined : o;
+    if (ArrayBuffer.isView(o)) return o.slice();
+    if (depth > 12) return undefined;
+    if (Array.isArray(o)) return o.map(x => plainCopy(x, depth + 1));
+    if (typeof WebGLVertexArrayObject !== 'undefined' && (o instanceof WebGLVertexArrayObject || o instanceof WebGLBuffer)) return undefined;
+    const r = {}; for (const k in o) { if (k[0] === '_' || k === 'mesh' || k === 'grid') continue; const v = plainCopy(o[k], depth + 1); if (v !== undefined) r[k] = v; } return r;
+  }
+  function benchSpec(pill) {
+    const c = JSON.parse(JSON.stringify(ctS()));
+    return { kind: 'foamfeed-bench-spec', v: 1, created: new Date().toISOString(), geom0: Object.assign({}, FFx.GEOM0), cad: plainCopy(CAD, 0),
+      opts: { tex: plainCopy(TEX, 0), pill: JSON.parse(JSON.stringify(pill || S.pill)), foam: S.foamName, shore: S.shore, glass: false, geom: simGeom(), hopperFollow: S.hopFollow, throat: JSON.parse(JSON.stringify(S.throat || null)), params: { rpm: S.rpm, thickness: S.thick * 1e-3, dt: S.dtMode, wearX: S.wearX } },
+      P: plainCopy(sim.P, 0), tex: plainCopy(sim.tex || TEX, 0), xp: (sim.xp || []).map(q => ({ name: q.name, tris: q.tris.slice(), mu: q.mu, rest: q.rest, solid: q.solid, count: q.count })),
+      sing: S.sing && S.sing.on ? JSON.parse(JSON.stringify(S.sing)) : null, foam: plainCopy(sim.foam, 0), hum: sim.hum ? Object.assign({}, sim.hum) : null, pillRH: sim.pillRH, ctrl: c, rpm: S.rpm,
+      soft: { rpm: S.rpm, vib: { on: S.vib.on, freq: S.vib.freq, accel_g: S.vib.accel_g }, ctrl: c } };
+  }
+  function specEncode(o) {
+    if (o == null || typeof o !== 'object') return o;
+    if (ArrayBuffer.isView(o)) { const u = new Uint8Array(o.buffer, o.byteOffset, o.byteLength); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return { $ta: o.constructor.name, b64: btoa(s) }; }
+    if (Array.isArray(o)) return o.map(specEncode);
+    const r = {}; for (const k in o) r[k] = specEncode(o[k]); return r;
+  }
+  // apply a medication profile (software settings only) to dispenser k; the running one is reconfigured live
+  function applyProfile(k, prof) {
+    const u = BANK.units[k]; if (!u || !prof || !prof.soft) return false;
+    const base = k === BANK.cur ? softGet() : (u.soft || softGet()), p = prof.soft;
+    const sf = { rpm: p.rpm ?? base.rpm, vib: Object.assign({}, base.vib, p.vib || {}), ctrl: Object.assign({}, base.ctrl, p.ctrl || {}), logic: base.logic };
+    u.prof = { med: prof.med || u.med, id: prof.id, name: prof.name, rh: prof.rh ?? null };
+    if (k === BANK.cur) { if (bankBusy()) return false; softApply(sf); applyParams(); syncUI(); syncCtrlUI(); } else u.soft = sf;
+    return true;
+  }
+  window.__FF = { benchSpec: p => benchSpec(p), specEncode: o => specEncode(o), applyProfile: (k, p) => applyProfile(k, p), softGet: () => JSON.parse(JSON.stringify(softGet())), get unitProf() { return BANK.units.map(u => u.prof || null); }, applySetup: o => applySetup(o), checkSetup: o => checkSetup(o), snapshot: () => { S.bank = bankSave(); return JSON.parse(JSON.stringify(setupObj())); }, bankSave: () => JSON.parse(JSON.stringify(bankSave())), bankCall: (k, n) => bankCall(k, n), bankBusy: () => bankBusy(), activate: k => activate(k), pillsLeft: k => pillsLeft(k), pillLabel: p => pillLabel(p), mergePill: (a, b) => mergePill(a, b), toast: m => toast(m), fitAll: () => fitAll(), get paused() { return !!S.paused; }, get BANKq() { return BANK.q; }, clearQueue: () => { BANK.q = []; },
     get sim() { return sim; }, ctS: () => ctS(), applyCtrl: () => applyCtrl(), syncCtrlUI: () => syncCtrlUI(), feedReq: n => feedReq(n), S, cam, setPreset, frame, step: n => sim.step(n), render, BANK, setBankN, beltMesh, get idleBelt() { return idleBelt; }, get dustGL() { return dustGL; } };
 
   newSim(); syncUI(); applyFoam(); applyParams(); applyTex();
@@ -4765,19 +4931,34 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
     o.S.bank = { n: units.length, cols: Math.min(units.length, 8), pitchX: 50, pitchY: 110, cur: 0, units };
     o.S.pill = clone(units[0].pill); o.S.count = units[0].count; return o;
   }
-  async function machineFor(i) {   // -> { o, kind: 'gen'|'file', fileName, rx, rxSrc }
-    const rec = await getRec(i), rxOv = rec && rec.rx || null, rx = rxOv || rxGen(i);
-    if (rec && rec.kind === 'file' && rec.o) return { o: clone(rec.o), kind: 'file', fileName: rec.name, rx, rxOv };
+  async function machineFor(i) {   // -> { o, kind: 'gen'|'file', fileName, rx, rxOv, climate }
+    const rec = await getRec(i), rxOv = rec && rec.rx || null, rx = rxOv || rxGen(i), climate = rec && rec.climate != null ? rec.climate : null;
+    if (rec && rec.kind === 'file' && rec.o) return { o: clone(rec.o), kind: 'file', fileName: rec.name, rx, rxOv, climate };
     const o = genMachine(i, rxGen(i));
     if (rec && rec.bank) { o.S.bank = rec.bank; const u = rec.bank.units[rec.bank.cur || 0] || rec.bank.units[0]; if (u) { o.S.pill = clone(u.pill); o.S.count = u.count; } }
-    return { o, kind: 'gen', rx, rxOv };
+    return { o, kind: 'gen', rx, rxOv, climate };
   }
   async function saveBack() {   // write the connected machine's state back to the network store
     if (!conn) return;
-    try { const rec = conn.kind === 'file' ? { kind: 'file', name: conn.fileName, o: FF.snapshot() } : { kind: 'gen', bank: FF.bankSave() };
-      rec.rx = conn.rxOv || null; rec.savedAt = Date.now(); await putRec(conn.i, rec); }
+    try { const rec = conn.kind === 'file' ? { kind: 'file', name: conn.fileName, o: FF.snapshot() } : { kind: 'gen', bank: FF.bankSave() }; if (rec.o) delete rec.o.medLib;
+      rec.rx = conn.rxOv || null; rec.climate = conn.climate ?? null; rec.savedAt = Date.now(); await putRec(conn.i, rec); }
     catch (e) { note(`Could not store the machine state in this browser: ${e.message}`, true); }
   }
+
+
+  /* feed profiles: every dispenser runs the medication's profile that matches the patient's home humidity (engineering
+     Feed tuner library), unless someone pinned a specific profile for that dispenser. Returns what was changed. */
+  const CLIMATES = [[30, 'Dry'], [45, 'Normal'], [70, 'Humid'], [85, 'Very humid']];
+  const climateName = rh => (CLIMATES.find(c => c[0] === rh) || [rh, `${rh} % RH`])[1];
+  function syncProfiles(rh, force) {
+    const out = []; if (!window.FFTune) return out; const B = FF.BANK, cur = FF.unitProf;
+    for (let k = 0; k < B.n; k++) { const u = B.units[k], have = cur[k];
+      if (have && have.pinned && !force) continue;
+      const want = FFTune.pick(u.med, rh); if (!want || (have && have.id === want.id && !force)) continue;
+      if (FF.applyProfile(k, want)) out.push(`#${k + 1} ${u.med} → ${want.name}`); }
+    return out;
+  }
+  async function saveBackNow() { await saveBack(); }
 
   /* ---------------------------------------------------------------- hash-chained dose record */
   const enc = new TextEncoder();
@@ -5058,10 +5239,12 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
       await new Promise(r => setTimeout(r, lat * 0.6));
       machine.power = true; div.pend = []; div.pos = 'reject';
       window.__FFonSim = attach;
-      FF.applySetup(m.o); FF.clearQueue(); attach(FF.sim); try { FF.fitAll(); } catch (e) {}
+      delete m.o.medLib; FF.applySetup(m.o); FF.clearQueue(); attach(FF.sim);
+      const climate = m.climate ?? 45, pushed = syncProfiles(climate); try { FF.fitAll(); } catch (e) {}
       if (FF.paused && $('btnPause')) $('btnPause').click();
       const recs = await listRecs('mrec', i);
-      conn = { i, p, kind: m.kind, fileName: m.fileName || null, rx: m.rx, rxOv: m.rxOv, lat, nrec: recs.length, last: lastOf(recs) };
+      conn = { i, p, kind: m.kind, fileName: m.fileName || null, rx: m.rx, rxOv: m.rxOv, lat, nrec: recs.length, last: lastOf(recs), climate };
+      if (pushed.length) { noteMsg = { msg: `Feed profiles updated on the machine: ${pushed.join('; ')}.` }; await saveBackNow(); }
     } catch (e) { connecting = false; body().insertAdjacentHTML('beforeend', `<p class="err">Could not load this machine: ${esc(e.message)}</p><button id="nzBk">◂ Back to search</button>`); $('nzBk').onclick = renderFind; return; }
     connecting = false; renderPatient();
   }
@@ -5084,6 +5267,12 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
       <div class="card">${c.rx.map(r => `<div class="rx"><b>${esc(r.med)}</b> — ${esc(r.sig)}<br><span class="muted"><span class="sw" style="background:${esc(r.rgb)}"></span>${esc(r.color)} ${esc(pillDesc(r.pill))} · ${r.dose} per dose · ${esc(r.rxNo)} · qty ${r.qty}, ${r.refills} refill${r.refills === 1 ? '' : 's'} · written ${esc(r.written)} · ${esc(r.prescriber)}</span></div>`).join('')}</div>
       <div class="${badN || chk.missing.length ? 'card alert' : 'muted'}">${badN || chk.missing.length ? '⚠ <b>Machine does not fully match the prescription</b><br>' : `✓ All ${okN} dispensers on the machine match the prescription.`}
         ${meds.filter(m => m.st !== 'ok').map(m => `Dispenser #${m.k + 1} (${esc(m.med)}): ${esc(m.why)} — locked.`).join('<br>')}${chk.missing.map(r => `<br>${esc(r.med)} is prescribed but not loaded on this machine.`).join('')}</div>
+      <details class="card" id="nzProfBox"${c.profOpen ? ' open' : ''}><summary><b>⚙ Machine feed profiles</b> <span class="muted">· home humidity: ${esc(climateName(c.climate ?? 45))}</span></summary>
+        <div style="display:flex;gap:6px;align-items:center;margin:8px 0"><label for="nzClim">Home humidity</label><select id="nzClim">${CLIMATES.map(([v, n]) => `<option value="${v}"${(c.climate ?? 45) === v ? ' selected' : ''}>${n} (${v} % RH)</option>`).join('')}</select></div>
+        ${meds.map((m, k) => { const pr = FF.unitProf[k], list = window.FFTune ? FFTune.profiles(m.med) : [];
+          return `<div class="rx"><b>#${k + 1} ${esc(m.med)}</b><br><span class="muted">${pr ? `${esc(pr.name)}${pr.rh != null ? ` (${pr.rh} % RH)` : ''} · ${pr.pinned ? 'pinned' : 'auto'}` : 'machine default settings'}</span>
+            ${list.length ? `<select data-k="${k}" class="nzPf" aria-label="feed profile for ${esc(m.med)}"><option value="">Auto (match humidity)</option>${list.map(p => `<option value="${esc(p.id)}"${pr && pr.pinned && pr.id === p.id ? ' selected' : ''}>${esc(p.name)}${p.rh != null ? ` · ${p.rh} %` : ''}</option>`).join('')}</select>` : '<span class="muted"> · no tuned profiles for this medication yet</span>'}</div>`; }).join('')}
+        <p class="muted">Profiles come from the engineering Feed tuner. Changing one updates the machine's feed settings remotely.</p></details>
       <h4>💊 Give now</h4>
       <div class="card" id="nzMeds">${meds.map((m, k) => `<div class="med"><input type="checkbox" id="nzOn${k}" ${sel[k].on && can(m) ? 'checked' : ''} ${can(m) ? '' : 'disabled'}>
           <label for="nzOn${k}"><b>${esc(m.med)}</b> ${m.st === 'ok' ? '<span class="tag ok">✓ Rx</span>' : '<span class="tag bad">locked</span>'}<br><span class="muted">#${k + 1} · ${esc(pillDesc(m.pill))} · <span class="${m.left < 3 ? 'warn' : ''}">${m.left ? m.left + ' left' : 'EMPTY'}</span>${m.rx ? ` · Rx ${m.rx.dose} per dose` : ''}</span></label>
@@ -5105,6 +5294,12 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
       sel[k].n = Math.max(1, Math.min(cap, want)); $('nzN' + k).textContent = sel[k].n; upd(); });
     upd();
     $('nzStart').onclick = () => { const plan = []; meds.forEach((m, k) => { if (sel[k].on && can(m)) for (let j = 0; j < Math.min(sel[k].n, m.left); j++) plan.push({ k, med: m.med, rxNo: m.rx.rxNo, st: 'wait' }); }); if (plan.length) startDose(plan, chk); };
+    $('nzProfBox').ontoggle = e => { c.profOpen = e.target.open; };
+    $('nzClim').onchange = async e => { c.climate = +e.target.value; const ch = syncProfiles(c.climate); await saveBack(); noteMsg = { msg: ch.length ? `Machine updated: ${ch.join('; ')}.` : 'Home humidity saved; no profile changes needed.' }; renderPatient(); };
+    body().querySelectorAll('.nzPf').forEach(s => s.onchange = async () => { const k = +s.dataset.k, u = FF.BANK.units[k];
+      if (!s.value) { if (u.prof) u.prof.pinned = false; syncProfiles(c.climate ?? 45); }
+      else { const p = FFTune.profiles(u.med).find(x => x.id === s.value); if (p && FF.applyProfile(k, p)) u.prof.pinned = true; else { note('The machine is busy — try again in a moment.', true); return; } }
+      await saveBack(); noteMsg = { msg: `#${k + 1} ${u.med} now runs "${(u.prof || {}).name || 'machine default settings'}".` }; renderPatient(); });
     $('nzAtt').onclick = () => $('nzFile').click();
     $('nzFile').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return;
       let o; try { o = JSON.parse(await f.text()); FF.checkSetup(o); } catch (err) { note(`Could not use ${f.name}: ${err.message}. Nothing was changed.`, true); return; }
@@ -5180,7 +5375,7 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
     const d = dose, it = d.plan[d.idx], sim = FF.sim;
     d.req = { k: it.k, sim0: sim, t0: sim.t, dish: [], bin: [], allowedAt: null, lastArr: -1, tries: (d.req && d.req.idx === d.idx ? d.req.tries : 0) + 1, idx: d.idx, simWait: 0, lastSim: sim, lastT: sim.t };
     it.st = 'disp'; dish.pills = [];
-    mEvent('pill_requested', { pill: d.idx + 1, of: d.plan.length, med: it.med, dispenser: it.k + 1, rxNo: it.rxNo, attempt: d.req.tries });
+    const pf = FF.unitProf[it.k]; mEvent('pill_requested', { pill: d.idx + 1, of: d.plan.length, med: it.med, dispenser: it.k + 1, rxNo: it.rxNo, attempt: d.req.tries, profile: pf ? pf.name : 'machine default' });
     if (FF.BANK.n > 1) FF.bankCall(it.k, 1); else FF.feedReq(1);
   }
   function next() { const d = dose; d.idx++; d.prompt = null; d.req = null; if (d.idx >= d.plan.length) return endDose('complete'); if (d.offline) { renderDose(); return; } issue(); renderDose(); }
@@ -5309,8 +5504,256 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
   // the nurse console is the front door; the engineering simulator sits behind the ⚙ Engineering button
   // (open the page with ?engineer to start in the simulator)
   if (!new URLSearchParams(location.search).has('engineer')) enter();
-  window.FFNurse = { enter, exit, search: q => search(q), patient: i => patient(i), medsOf: i => medsOf(i), rxGen: i => rxGen(i), machineId, idToIndex, openPatient, verifyRec,
+  const catalog = MEDS.map(m => ({ med: m[0], sig: m[1], dose: m[2], pill: Object.assign({ edge: 0.8 }, m[3]) }));
+  window.FFNurse = { catalog, enter, exit, search: q => search(q), patient: i => patient(i), medsOf: i => medsOf(i), rxGen: i => rxGen(i), machineId, idToIndex, openPatient, verifyRec,
     get dir() { return DIR; }, get conn() { return conn; }, get dose() { return dose; }, get div() { return div; }, listRecs };
+})();
+</script>
+<script id="ffTuner">/* ============================================================ FoamFeed — Feed tuner + medication profile library
+   Engineering side. Finds the software/feed settings that give the fewest doubles (worst: doubles the machine does not
+   notice) and jams for one pill on THIS machine, by running many headless trials in parallel web workers. The trial and
+   the search live in the engine (FF.tuneTrial / FF.tuneSearch), so foamfeed-bench/tune.js (command line, AI agents)
+   gives the same scores for the same settings and seeds.
+   Results are saved as named PROFILES per medication ("Standard", "Humid climate", ...) in a library that is kept in
+   this browser, saved inside save.json, and can be exported / imported as its own file. The nurse console picks the
+   profile that matches each patient's climate and pushes it to their machine.
+   In-page API for scripts / AI agents: window.FFTune (see the bottom of this file). */
+(() => {
+  'use strict';
+  const FF = window.__FF, E = window.FF; if (!FF || !E || !E.tuneSearch) return;
+  const $ = id => document.getElementById(id);
+  const esc = x => String(x ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  const clone = o => JSON.parse(JSON.stringify(o));
+  const norm = s => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const pct = (k, n) => n ? (100 * k / n).toFixed(k && k / n < 0.1 ? 1 : 0) + '%' : '–';
+  const pillDesc = p => !p ? '' : p.shape === 'tablet' ? `round tablet ${p.W} mm` : p.shape === 'sphere' ? `bead ${p.W} mm` : p.shape === 'capsule' ? `${p.mat === 'gelcap' ? 'capsule' : 'oblong tablet'} ${p.L}×${p.W} mm` : `${p.mat === 'softgel' ? 'softgel' : 'oval tablet'} ${p.L}×${p.W} mm`;
+
+  /* ---------------------------------------------------------------- medication profile library */
+  const LIB_KEY = 'ffMedLib1';
+  const emptyLib = () => ({ type: 'foamfeed-med-profiles', v: 1, meds: Object.create(null) });
+  let LIB = (() => { try { const o = JSON.parse(localStorage.getItem(LIB_KEY)); if (o && o.meds) { const L = emptyLib(); for (const k of Object.keys(o.meds)) if (k !== '__proto__') L.meds[k] = o.meds[k]; return L; } } catch (e) {} return emptyLib(); })();
+  const saveLib = () => { try { localStorage.setItem(LIB_KEY, JSON.stringify(LIB)); } catch (e) { FF.toast('Could not keep the profile library in this browser: ' + e.message); } };
+  const CTRL_KEYS = E.TUNE_SPACE.filter(s => s.key.startsWith('ctrl.')).map(s => s.key.slice(5));
+  function cleanProf(p, med) {   // keep only software keys; coerce types (library files come from people and agents)
+    const s = p.soft || {}, num = (v, lo, hi) => Number.isFinite(+v) && v !== '' && v !== null && typeof v !== 'boolean' ? Math.min(hi, Math.max(lo, +v)) : undefined, out = { vib: {}, ctrl: {} };
+    const r = num(s.rpm, -60, 60); if (r !== undefined) out.rpm = r;
+    if (s.vib) { if (s.vib.on != null) out.vib.on = !!s.vib.on; const f = num(s.vib.freq, 1, 400), a = num(s.vib.accel_g, 0, 5); if (f !== undefined) out.vib.freq = f; if (a !== undefined) out.vib.accel_g = a; }
+    for (const k of CTRL_KEYS.concat(['timeout_s', 'gap_ms'])) { const v = s.ctrl && s.ctrl[k]; if (v == null) continue; const q = typeof v === 'boolean' ? v : num(v, -1e4, 1e4); if (q !== undefined) out.ctrl[k] = q; }
+    return { id: String(p.id || ('p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5))).slice(0, 40), med: String(med).slice(0, 80), name: String(p.name || 'Profile').replace(/[\r\n]+/g, ' ').slice(0, 60),
+      rh: p.rh == null || !Number.isFinite(+p.rh) ? null : Math.round(+p.rh), soft: out, result: p.result && typeof p.result === 'object' ? clone(p.result) : null, by: String(p.by || '').slice(0, 80), at: String(p.at || new Date().toISOString()).slice(0, 40), notes: String(p.notes || '').slice(0, 400) };
+  }
+  function medEntry(med, pill) { const k = norm(med); if (!k || k === '__proto__') return null; let e = LIB.meds[k]; if (!e) e = LIB.meds[k] = { med: String(med).slice(0, 80), pill: pill ? clone(pill) : null, profiles: [], defaultId: null }; if (pill && !e.pill) e.pill = clone(pill); return e; }
+  function addProfile(med, pill, p) { const e = medEntry(med, pill); if (!e) throw new Error('medication name needed'); const q = cleanProf(p, e.med); e.profiles = e.profiles.filter(x => x.id !== q.id); e.profiles.push(q); if (!e.defaultId) e.defaultId = q.id; saveLib(); return q; }
+  function importLib(o) {
+    if (!o || typeof o !== 'object' || !o.meds || typeof o.meds !== 'object') throw new Error('not a FoamFeed medication profile library');
+    let n = 0; for (const k of Object.keys(o.meds)) { const e = o.meds[k]; if (!e || !Array.isArray(e.profiles) || k === '__proto__') continue; const d = medEntry(e.med || k, e.pill); if (!d) continue;
+      for (const p of e.profiles) { if (!p || typeof p !== 'object') continue; const q = cleanProf(p, d.med); d.profiles = d.profiles.filter(x => x.id !== q.id); d.profiles.push(q); n++; }
+      if (e.defaultId && d.profiles.some(x => x.id === e.defaultId)) d.defaultId = e.defaultId; else if (!d.defaultId && d.profiles[0]) d.defaultId = d.profiles[0].id; }
+    saveLib(); render(); return n;
+  }
+  // the profile for a medication in a climate: the closest humidity among profiles that state one (within 15 %), else the default
+  function pick(med, rh) { const e = LIB.meds[norm(med)]; if (!e || !e.profiles.length) return null;
+    if (rh != null) { const w = e.profiles.filter(p => p.rh != null).sort((a, b) => Math.abs(a.rh - rh) - Math.abs(b.rh - rh)); if (w.length && Math.abs(w[0].rh - rh) <= 15) return w[0]; }
+    return e.profiles.find(p => p.id === e.defaultId) || e.profiles[0]; }
+
+  /* ---------------------------------------------------------------- worker pool */
+  let pool = null;
+  function engineText() { for (const s of document.scripts) if (s.textContent.trimStart().startsWith('/* FoamFeed engine')) return s.textContent; throw new Error('engine script not found'); }
+  function makePool(n, spec) {
+    const url = URL.createObjectURL(new Blob([engineText() + `\n;let __spec = null; self.onmessage = e => { const m = e.data; if (m.spec) { __spec = m.spec; return; }
+      try { self.postMessage({ id: m.id, r: self.FF.tuneTrial(__spec, m.soft, m.opts) }); } catch (err) { self.postMessage({ id: m.id, err: String(err && err.stack || err) }); } };`], { type: 'text/javascript' }));
+    const P = { workers: [], q: [], wait: new Map(), seq: 0 };
+    const pump = () => { for (const w of P.workers) { if (w.busy || !P.q.length) continue; const j = P.q.shift(); w.busy = true; j.cb.w = w; P.wait.set(j.id, j.cb); w.postMessage({ id: j.id, soft: j.soft, opts: j.opts }); } };
+    for (let i = 0; i < n; i++) { const w = new Worker(url); w.busy = false; w.postMessage({ spec });
+      w.onmessage = e => { const m = e.data, cb = P.wait.get(m.id); P.wait.delete(m.id); w.busy = false; if (cb) m.err ? cb[1](new Error(m.err)) : cb[0](m.r); pump(); };
+      w.onerror = e => { e.preventDefault(); for (const [id, cb] of P.wait) if (cb.w === w) { P.wait.delete(id); cb[1](new Error(e.message || 'worker error')); } w.busy = false; pump(); };
+      P.workers.push(w); }
+    P.run = (soft, opts) => new Promise((res, rej) => { P.q.push({ id: ++P.seq, soft, opts, cb: [res, rej] }); pump(); });
+    P.kill = () => { for (const w of P.workers) w.terminate(); for (const [, cb] of P.wait) cb[1](new Error('stopped')); P.wait.clear(); P.q.length = 0; URL.revokeObjectURL(url); };
+    return P;
+  }
+
+  /* ---------------------------------------------------------------- run state */
+  const cores = Math.max(1, (navigator.hardwareConcurrency || 4) - 2);
+  const ui = { target: 'run', rh: null, preset: 'quick', doses: 6, load: 20, workers: Math.min(16, cores), params: E.TUNE_SPACE.filter(s => s.on).map(s => s.key), ranges: {} };
+  let job = null, last = null, secPerDose = 25, note = '';
+  const catalog = () => (window.FFNurse && FFNurse.catalog) ? FFNurse.catalog : [];
+  function targetInfo() {   // -> { med, pill (null = the running dispenser's own pill), pillShow, label }
+    const B = FF.BANK, u = B.units[B.cur];
+    if (ui.target.startsWith('cat:')) { const m = catalog().find(x => x.med === ui.target.slice(4)); if (m) return { med: m.med, pill: m.pill, pillShow: m.pill }; }
+    if (ui.target.startsWith('lib:')) { const e = LIB.meds[ui.target.slice(4)]; if (e && e.pill) return { med: e.med, pill: e.pill, pillShow: e.pill }; }
+    ui.target = 'run'; return { med: u ? u.med : 'Running dispenser', pill: null, pillShow: FF.S.pill };
+  }
+  const planJobs = p => { const P = E.TUNE_PRESETS[p] || E.TUNE_PRESETS.quick; return (P.N + 1) * P.S1 + (P.K + P.M + 1) * P.S2 - (P.K + 1) * P.S1 + 3 * P.S3 - 3 * P.S2; };
+  // the interactive sim pauses while trials run (it would compete with the workers for the CPU) and resumes after
+  const holdSim = () => { const was = FF.paused; if (!was && $('btnPause')) $('btnPause').click(); return () => { if (!was && FF.paused && $('btnPause')) $('btnPause').click(); }; };
+  const baseSoft = () => { const b = FF.softGet(); return { rpm: b.rpm, vib: { on: b.vib.on, freq: b.vib.freq, accel_g: b.vib.accel_g }, ctrl: b.ctrl }; };
+  async function start(extra) {
+    if (job) throw new Error('a tuning run is already going');
+    const T = targetInfo(), spec = FF.benchSpec(), c = Object.assign({ preset: ui.preset, params: ui.params.slice(), ranges: clone(ui.ranges), workers: ui.workers, trial: { doses: ui.doses, load: ui.load } }, extra || {});
+    if (T.pill) c.trial.pill = T.pill; if (ui.rh != null) c.trial.rh = ui.rh;
+    job = { stop: false, target: T, prog: null, resume: holdSim() }; pool = makePool(Math.max(1, Math.min(32, c.workers)), spec); render();
+    try {
+      const r = await E.tuneSearch(Object.assign({}, c, { base: baseSoft(), shouldStop: () => job.stop, onProgress: s => { job.prog = s; if (s.done) secPerDose = (s.elapsed_s * c.workers) / (s.done * c.trial.doses); liveOnly(); } }), (sf, o) => pool.run(sf, o));
+      r.mode = 'search'; r.target = { med: T.med, pill: T.pillShow, running: !T.pill }; r.rh = c.trial.rh ?? spec.pillRH; r.trial = c.trial; r.at = new Date().toISOString(); last = r; return r;
+    } finally { if (pool) pool.kill(); pool = null; if (job) job.resume(); job = null; render(); }
+  }
+  async function evalSoft(sf, seedsN, cfg) {   // score one settings set on the seeds the search uses (101, 138, ...)
+    if (job) throw new Error('a tuning run is already going');
+    const spec = FF.benchSpec(), T = targetInfo(), c = Object.assign({ doses: ui.doses, load: ui.load }, cfg || {}); if (T.pill && !c.pill) c.pill = T.pill; if (ui.rh != null && c.rh == null) c.rh = ui.rh;
+    const b = baseSoft(), soft = { rpm: sf && sf.rpm != null ? sf.rpm : b.rpm, vib: Object.assign({}, b.vib, sf && sf.vib), ctrl: Object.assign({}, b.ctrl, sf && sf.ctrl) }, n = seedsN || 6;
+    job = { stop: false, target: T, resume: holdSim(), prog: { stage: 'testing one settings set', done: 0, total: n, elapsed_s: 0, ranking: [] } }; const t0 = Date.now(); pool = makePool(Math.min(n, ui.workers), spec); render();
+    try { const tr = await Promise.all(Array.from({ length: n }, (_, i) => pool.run(soft, Object.assign({}, c, { seed: 101 + i * 37 })).then(r => { job.prog.done++; job.prog.elapsed_s = (Date.now() - t0) / 1000; liveOnly(); return r; })));
+      const s = E.tuneSum(tr); s.doubleUB = +E.wilsonUB(s.doubles, s.n).toFixed(4); s.undetUB = +E.wilsonUB(s.undetected, s.n).toFixed(4); s.jamUB = +E.wilsonUB(s.jams, s.n).toFixed(4);
+      last = { mode: 'eval', best: { name: 'tested settings', soft, sum: s, values: {} }, base: null, target: { med: T.med, pill: T.pillShow }, rh: c.rh ?? spec.pillRH, trial: c, at: new Date().toISOString() };
+      return { soft, sum: s, trials: tr };
+    } finally { if (pool) pool.kill(); pool = null; if (job) job.resume(); job = null; render(); }
+  }
+
+  /* ---------------------------------------------------------------- UI */
+  const css = `
+  #tnBtn{background:#3a2f12;border-color:#a8862e;color:#ffe9b0;font-weight:600}
+  #tn{position:fixed;left:0;top:0;bottom:0;width:470px;z-index:42;background:#141920;border-right:1px solid #2f3846;display:none;flex-direction:column;font-size:13.5px;color:#e2e8f0;box-shadow:6px 0 24px #0007}
+  body.tuner #tn{display:flex}
+  body.nurse #tnBtn,body.nurse #tn{display:none!important}
+  #tn header{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid #2a303b;background:#211c10}
+  #tn header b{font-size:16px;flex:1}
+  #tn .body{flex:1;overflow:auto;padding:8px 12px}
+  #tn h4{margin:12px 0 4px;font-size:14px;color:#ffe4a0}
+  #tn button{font:inherit;padding:6px 10px;border-radius:7px;border:1px solid #3a4658;background:#222b37;color:#e2e8f0;cursor:pointer;min-height:34px}
+  #tn button:hover:not(:disabled){background:#2b3646} #tn button:disabled{opacity:.45;cursor:default}
+  #tn button.go{background:#6b5216;border-color:#c79a3a;color:#fff;font-weight:600}
+  #tn button.bad{background:#5a1f24;border-color:#b5474f;color:#fff}
+  #tn button.sm{min-height:26px;padding:2px 7px;font-size:12.5px}
+  #tn select,#tn input[type=number],#tn input[type=text]{font:inherit;background:#0f1319;color:#e2e8f0;border:1px solid #3a4658;border-radius:6px;padding:4px 6px}
+  #tn .row{display:grid;grid-template-columns:150px 1fr;gap:6px;align-items:center;margin:4px 0}
+  #tn .muted{color:#9fb0c4;font-size:12px}
+  #tn .card{border:1px solid #2a3340;border-radius:9px;background:#19212b;padding:8px;margin:6px 0}
+  #tn .prm{display:grid;grid-template-columns:22px 1fr 62px 62px;gap:4px;align-items:center;margin:2px 0}
+  #tn .prm input[type=number]{width:58px;padding:2px 4px}
+  #tn table{border-collapse:collapse;width:100%;font-size:12px}
+  #tn td,#tn th{padding:3px 4px;border-bottom:1px solid #232c38;text-align:right;white-space:nowrap}
+  #tn td:first-child,#tn th:first-child{text-align:left;white-space:normal}
+  #tn tr.base td{color:#9fd0ff} #tn tr.best td{color:#9fe6bf;font-weight:600}
+  #tn .bar{height:8px;background:#2a2d33;border-radius:4px;overflow:hidden;margin:4px 0}
+  #tn .bar i{display:block;height:100%;background:#c79a3a}
+  #tn .warn{color:#ffd18a} #tn .err{color:#ff9aa2} #tn .ok{color:#7fd6a4}
+  #tn .prof{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:5px 0;border-top:1px solid #232c38}
+  #tn .prof span{flex:1;min-width:180px}
+  #tn code{font-size:11px;word-break:break-all;color:#cfe0f5}
+  @media (max-width:900px){ #tn{width:100%} #tn select,#tn input{font-size:16px} }`;
+  const st = document.createElement('style'); st.textContent = css; document.head.appendChild(st);
+  const tn = document.createElement('div'); tn.id = 'tn'; tn.setAttribute('role', 'dialog'); tn.setAttribute('aria-label', 'Feed tuner');
+  tn.innerHTML = `<header><b>🎯 Feed tuner</b><button class="sm" id="tnClose" aria-label="close the feed tuner">✕</button></header><div class="body" id="tnBody"></div>
+    <input type="file" id="tnLibFile" accept=".json,application/json" style="display:none">`;
+  document.body.appendChild(tn);
+  const btn = document.createElement('button'); btn.id = 'tnBtn'; btn.textContent = '🎯 Feed tuner'; btn.title = 'find the feed settings with the fewest doubles and jams for a pill, and keep them as medication profiles';
+  ($('bar') || document.body).appendChild(btn);
+  btn.onclick = () => { document.body.classList.add('tuner'); render(); };
+  $('tnClose').onclick = () => document.body.classList.remove('tuner');
+  const fmtT = s => s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`;
+  const sumCells = s => `<td>${s.doubles}/${s.n} <span class="muted">≤${(100 * (s.doubleUB ?? 1)).toFixed(0)}%</span></td><td>${s.undetected}</td><td>${s.jams}</td><td>${s.ttp_mean ?? '–'}</td><td>${s.score}</td>`;
+  const table = rows => !rows || !rows.length ? '' : `<table><tr><th>settings</th><th title="doses with 2+ pills out / doses; ≤ = 95 % upper bound on the double rate">doubles</th><th title="doubles the machine did not notice (reach the patient)">unnoticed</th><th title="doses with no pill">jams</th><th title="mean seconds to pill">s/pill</th><th title="lower is better">score</th></tr>
+      ${rows.slice(0, 10).map((c, i) => `<tr class="${c.base ? 'base' : i === 0 ? 'best' : ''}"><td>${esc(c.name)} <span class="muted">${c.sum.n} doses</span></td>${sumCells(c.sum)}</tr>`).join('')}</table>`;
+  function render() {
+    const B = $('tnBody'); if (!B || !document.body.classList.contains('tuner')) return;
+    const T = targetInfo(), cat = catalog(), libMeds = Object.keys(LIB.meds).filter(k => LIB.meds[k].pill).sort(), dis = job ? 'disabled' : '';
+    const nJobs = planJobs(ui.preset), est = nJobs * ui.doses * secPerDose / ui.workers, B0 = FF.BANK, u0 = B0.units[B0.cur];
+    B.innerHTML = `
+      <p class="muted">Runs many short dispensing trials on this machine and ranks feed settings by safety: a double the machine does not notice costs most, then any double, then pills going round the gate, then jams, then speed. Only software settings change; the hardware stays as designed.</p>
+      <h4>1 · Pill and conditions</h4>
+      <div class="row"><label for="tnTarget">Pill</label><select id="tnTarget" ${dis}>
+        <option value="run"${ui.target === 'run' ? ' selected' : ''}>Running dispenser #${B0.cur + 1} — ${esc(u0 ? u0.med : '')}</option>
+        ${libMeds.length ? `<optgroup label="Profile library">${libMeds.map(k => `<option value="lib:${esc(k)}"${ui.target === 'lib:' + k ? ' selected' : ''}>${esc(LIB.meds[k].med)}</option>`).join('')}</optgroup>` : ''}
+        ${cat.length ? `<optgroup label="Medication catalog">${cat.map(m => `<option value="cat:${esc(m.med)}"${ui.target === 'cat:' + m.med ? ' selected' : ''}>${esc(m.med)}</option>`).join('')}</optgroup>` : ''}</select></div>
+      <div class="muted" style="margin-left:156px">${esc(pillDesc(T.pillShow))}${T.pillShow && T.pillShow.mat ? ' · ' + esc(T.pillShow.mat) : ''}</div>
+      <div class="row"><label for="tnRh">Humidity (pill, % RH)</label><span><input type="number" id="tnRh" min="10" max="95" step="5" value="${ui.rh ?? ''}" placeholder="${Math.round(FF.sim && FF.sim.pillRH || 45)}" style="width:70px" ${dis}>
+        <span class="muted">${T.pillShow && /gel|soft/.test(T.pillShow.mat || '') ? 'gel shells get tacky above ~65 %' : 'in the model humidity only changes gel capsules / softgels'}</span></span></div>
+      <h4>2 · Settings to search</h4>
+      <div class="card">${E.TUNE_SPACE.map(s => { const r = Object.assign({}, s, ui.ranges[s.key] || {}), on = ui.params.includes(s.key);
+        return `<div class="prm"><input type="checkbox" data-k="${s.key}" ${on ? 'checked' : ''} ${dis} aria-label="search ${esc(s.label)}"><span>${esc(s.label)}</span>${s.bool ? '<span class="muted">on / off</span><span></span>' : `<input type="number" data-k="${s.key}" data-b="min" value="${r.min}" step="${s.step}" aria-label="${esc(s.label)} lowest" ${dis}><input type="number" data-k="${s.key}" data-b="max" value="${r.max}" step="${s.step}" aria-label="${esc(s.label)} highest" ${dis}>`}</div>`; }).join('')}</div>
+      <h4>3 · Effort</h4>
+      <div class="row"><label for="tnPreset">Search</label><select id="tnPreset" ${dis}>${Object.keys(E.TUNE_PRESETS).map(k => `<option value="${k}"${ui.preset === k ? ' selected' : ''}>${k} (${planJobs(k)} trials)</option>`).join('')}</select></div>
+      <div class="row"><label for="tnDoses">Doses per trial</label><span><input type="number" id="tnDoses" min="2" max="30" value="${ui.doses}" style="width:60px" ${dis}> <span class="muted">hopper load</span> <input type="number" id="tnLoad" min="5" max="150" value="${ui.load}" style="width:60px" ${dis}></span></div>
+      <div class="row"><label for="tnWorkers">Parallel trials</label><span><input type="number" id="tnWorkers" min="1" max="32" value="${ui.workers}" style="width:60px" ${dis}> <span class="muted">this PC has ${navigator.hardwareConcurrency || '?'} threads</span></span></div>
+      <p class="muted">Estimate: about ${fmtT(est)} (${nJobs} trials × ${ui.doses} doses, ~${Math.round(secPerDose)} s per dose per core${secPerDose !== 25 ? ', measured' : ''}). The best settings get ${E.TUNE_PRESETS[ui.preset].S3 * ui.doses} doses in the confirming stage.</p>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">${job ? '<button class="bad" id="tnStop">Stop (keep results so far)</button>' : '<button class="go" id="tnGo">▶ Start tuning</button><button id="tnEval">Test current settings only</button>'}</div>
+      <div id="tnLive"></div><div id="tnRes"></div>
+      <h4>Medication profiles</h4><div id="tnLib"></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"><button class="sm" id="tnLibExp">Export library</button><button class="sm" id="tnLibImp">Import library…</button></div>
+      <h4>Command line / AI agents</h4>
+      <p class="muted">The same trials run headless with <code>foamfeed-bench/tune.js</code>. Export this machine, then for example:</p>
+      <code id="tnCmd"></code>
+      <div style="margin-top:6px"><button class="sm" id="tnSpec">Export bench spec</button></div>
+      <p class="muted">In the page: <code>FFTune.run({...})</code>, <code>FFTune.evaluate(soft)</code>, <code>FFTune.library()</code>, <code>FFTune.addProfile(med, pill, profile)</code>, <code>FFTune.importLibrary(obj)</code>.</p>
+      <div class="muted ${note.startsWith('!') ? 'err' : ''}" id="tnNote">${esc(note.replace(/^!/, ''))}</div>`;
+    $('tnCmd').textContent = `node tune.js --spec bench_spec.json${T.pill ? ` --pill '${JSON.stringify(T.pill)}'` : ''}${ui.rh != null ? ` --rh ${ui.rh}` : ''} --preset ${ui.preset} --doses ${ui.doses} --params ${ui.params.join(',')} --save-profile med_profiles.json --med "${T.med}" --name "Tuned"`;
+    const on = (id, ev, f) => { const e = $(id); if (e) e[ev] = f; };
+    on('tnTarget', 'onchange', e => { ui.target = e.target.value; render(); });
+    on('tnRh', 'onchange', e => { ui.rh = e.target.value === '' ? null : Math.max(10, Math.min(95, +e.target.value)); render(); });
+    on('tnPreset', 'onchange', e => { ui.preset = e.target.value; render(); });
+    on('tnDoses', 'onchange', e => { ui.doses = Math.max(2, Math.min(30, Math.round(+e.target.value) || 6)); render(); });
+    on('tnLoad', 'onchange', e => { ui.load = Math.max(5, Math.min(150, Math.round(+e.target.value) || 20)); render(); });
+    on('tnWorkers', 'onchange', e => { ui.workers = Math.max(1, Math.min(32, Math.round(+e.target.value) || 1)); render(); });
+    B.querySelectorAll('.prm input[type=checkbox]').forEach(x => x.onchange = () => { const k = x.dataset.k; ui.params = x.checked ? [...new Set(ui.params.concat(k))] : ui.params.filter(y => y !== k); render(); });
+    B.querySelectorAll('.prm input[type=number]').forEach(x => x.onchange = () => { const s = E.TUNE_SPACE.find(y => y.key === x.dataset.k), r = ui.ranges[s.key] || (ui.ranges[s.key] = { min: s.min, max: s.max }); r[x.dataset.b] = Number.isFinite(+x.value) ? +x.value : s[x.dataset.b]; if (r.min > r.max) [r.min, r.max] = [r.max, r.min]; render(); });
+    on('tnGo', 'onclick', async () => { if (!ui.params.length) { note = '!Pick at least one setting to search.'; return render(); } note = ''; try { await start(); note = 'Done.'; } catch (e) { note = '!' + e.message; } render(); });
+    on('tnStop', 'onclick', () => { if (job) job.stop = true; note = 'Stopping after the trials already running…'; render(); });
+    on('tnEval', 'onclick', async () => { note = ''; try { await evalSoft(null, 6); note = 'Done.'; } catch (e) { note = '!' + e.message; } render(); });
+    on('tnSpec', 'onclick', () => dl(FF.specEncode(FF.benchSpec()), 'bench_spec.json'));
+    on('tnLibExp', 'onclick', () => dl(LIB, 'med_profiles.json'));
+    on('tnLibImp', 'onclick', () => $('tnLibFile').click());
+    liveOnly(); results(); libView();
+  }
+  $('tnLibFile').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; try { const n = importLib(JSON.parse(await f.text())); note = `Imported ${n} profile${n === 1 ? '' : 's'} from ${f.name}.`; } catch (err) { note = `!${f.name}: ${err.message}`; } render(); };
+  function dl(o, name) { const a = document.createElement('a'), u = URL.createObjectURL(new Blob([JSON.stringify(o)], { type: 'application/json' })); a.href = u; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(u), 1500); }
+  function liveOnly() {
+    const L = $('tnLive'); if (!L) return; if (!job) { L.innerHTML = ''; return; } const s = job.prog;
+    if (!s) { L.innerHTML = '<p class="muted">Starting workers…</p>'; return; }
+    const eta = s.done ? (s.elapsed_s / s.done) * (s.total - s.done) : null;
+    L.innerHTML = `<div class="card"><b>${esc(s.stage)}</b> · ${s.done}/${s.total} trials · ${fmtT(s.elapsed_s)}${eta != null && s.done < s.total ? ` · ~${fmtT(eta)} left in this stage` : ''}<div class="bar"><i style="width:${s.total ? 100 * s.done / s.total : 0}%"></i></div>${table(s.ranking)}</div>`;
+  }
+  function results() {
+    const R = $('tnRes'); if (!R) return; if (!last || job) { R.innerHTML = ''; return; } const b = last.best, bs = last.base;
+    if (!b) { R.innerHTML = '<p class="muted">No results.</p>'; return; }
+    const better = bs && b.sum.score < bs.sum.score, rhTxt = last.rh != null ? `${Math.round(last.rh)} % RH` : '';
+    const vals = Object.entries(b.values || {}).map(([k, v]) => { const s = E.TUNE_SPACE.find(x => x.key === k), bv = bs && bs.values ? bs.values[k] : undefined; return `<div>${esc(s ? s.label : k)}: <b>${esc(String(v))}</b>${bv !== undefined && bv !== v ? ` <span class="muted">(now ${esc(String(bv))})</span>` : ''}</div>`; }).join('');
+    const sig = bs && b.sum.n && bs.sum.n ? (bs.sum.doubles && b.sum.doubleUB < bs.sum.doubles / bs.sum.n ? 'Clearly fewer doubles than now.' : 'The difference in doubles is not yet statistically clear; a bigger search (more doses) would settle it.') : '';
+    R.innerHTML = `<h4>Result — ${esc(last.target.med)}${rhTxt ? ' · ' + rhTxt : ''}</h4>
+      <div class="card">${last.mode === 'eval' ? '' : `<b class="${better ? 'ok' : 'warn'}">${better ? `${esc(b.name)} beat the current settings` : 'The current settings were not beaten'}</b>${sig ? `<br><span class="muted">${esc(sig)}</span>` : ''}`}
+        ${table([b].concat(bs && bs.id !== b.id ? [bs] : []))}${vals ? `<div style="margin-top:6px">${vals}</div>` : ''}
+        ${last.stopped ? '<p class="warn">Stopped early: fewer doses than planned behind these numbers.</p>' : ''}
+        <div class="row" style="margin-top:8px"><label for="tnPName">Save as profile</label><input type="text" id="tnPName" maxlength="60" value="${esc((last.rh >= 65 ? 'Humid climate' : last.rh != null && last.rh <= 30 ? 'Dry climate' : 'Standard') + (rhTxt ? ` (${rhTxt})` : ''))}"></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap"><button class="go sm" id="tnSave">Save profile for ${esc(last.target.med)}</button><button class="sm" id="tnApply">Apply to running dispenser</button><button class="sm" id="tnDlRes">Download result</button></div></div>`;
+    $('tnSave').onclick = () => { const name = $('tnPName').value.trim() || 'Profile'; try { const p = addProfile(last.target.med, last.target.pill, { name, rh: last.rh, soft: b.soft, result: b.sum, by: 'feed tuner (browser)', at: last.at, notes: `${last.mode === 'eval' ? 'evaluation' : 'search ' + JSON.stringify(last.plan || {})}; ${b.sum.n} doses` }); note = `Saved "${p.name}" for ${p.med}.`; } catch (e) { note = '!' + e.message; } render(); };
+    $('tnApply').onclick = () => { note = FF.applyProfile(FF.BANK.cur, { id: 'tuned', name: 'tuner result', soft: b.soft }) ? 'Applied to the running dispenser.' : '!The dispenser is busy — try again when it is idle.'; render(); };
+    $('tnDlRes').onclick = () => dl(last, 'tune_result.json');
+  }
+  function libView() {
+    const L = $('tnLib'); if (!L) return; const keys = Object.keys(LIB.meds).sort();
+    if (!keys.length) { L.innerHTML = '<p class="muted">No profiles yet. Tune a pill and save the result, or import a library file.</p>'; return; }
+    L.innerHTML = keys.map(k => { const e = LIB.meds[k]; return `<div class="card"><b>${esc(e.med)}</b> <span class="muted">${esc(pillDesc(e.pill))}</span>
+      ${e.profiles.map(p => `<div class="prof"><span>${p.id === e.defaultId ? '★ ' : ''}<b>${esc(p.name)}</b>${p.rh != null ? ` · ${p.rh} % RH` : ''}<br><span class="muted">${p.result ? `doubles ${p.result.doubles}/${p.result.n} · unnoticed ${p.result.undetected} · jams ${p.result.jams} · ` : ''}${esc(p.by)} · ${esc(String(p.at).slice(0, 10))}</span></span>
+        <button class="sm" data-a="apply" data-m="${esc(k)}" data-p="${esc(p.id)}">Apply</button><button class="sm" data-a="def" data-m="${esc(k)}" data-p="${esc(p.id)}" ${p.id === e.defaultId ? 'disabled' : ''}>Make default</button><button class="sm" data-a="del" data-m="${esc(k)}" data-p="${esc(p.id)}" aria-label="delete ${esc(p.name)}">✕</button></div>`).join('')}</div>`; }).join('');
+    L.querySelectorAll('button').forEach(b => b.onclick = () => { const e = LIB.meds[b.dataset.m]; if (!e) return; const p = e.profiles.find(x => x.id === b.dataset.p); if (!p) return;
+      if (b.dataset.a === 'apply') note = FF.applyProfile(FF.BANK.cur, p) ? `Applied "${p.name}" to the running dispenser.` : '!The dispenser is busy — try again when it is idle.';
+      else if (b.dataset.a === 'def') { e.defaultId = p.id; saveLib(); }
+      else if (confirm(`Delete profile "${p.name}" for ${e.med}?`)) { e.profiles = e.profiles.filter(x => x !== p); if (e.defaultId === p.id) e.defaultId = e.profiles[0] ? e.profiles[0].id : null; if (!e.profiles.length) delete LIB.meds[b.dataset.m]; saveLib(); }
+      render(); });
+  }
+
+  /* ---------------------------------------------------------------- API (scripts, AI agents, other modules) */
+  window.FFTune = {
+    space: () => clone(E.TUNE_SPACE), presets: () => clone(E.TUNE_PRESETS), weights: () => clone(E.TUNE_W),
+    // run({ target: 'run' | 'cat:<med>' | 'lib:<key>', rh, preset, params: [keys], ranges: { key: { min, max } }, doses, load, workers, plan }) -> result
+    run: async (o = {}) => { for (const k of ['target', 'rh', 'preset', 'doses', 'load', 'workers']) if (o[k] !== undefined) ui[k] = o[k]; if (o.params) ui.params = o.params.slice(); if (o.ranges) ui.ranges = clone(o.ranges); return start(o.plan ? { plan: o.plan } : null); },
+    stop: () => { if (job) job.stop = true; }, get running() { return !!job; }, get progress() { return job ? job.prog : null; }, get last() { return last; },
+    evaluate: (soft, seeds, cfg) => evalSoft(soft, seeds, cfg),
+    library: () => clone(LIB), importLibrary: o => importLib(o), addProfile: (med, pill, p) => addProfile(med, pill, p), pick: (med, rh) => { const p = pick(med, rh); return p ? clone(p) : null; },
+    profiles: med => { const e = LIB.meds[norm(med)]; return e ? clone(e.profiles) : []; },
+    spec: () => FF.specEncode(FF.benchSpec())
+  };
+  window.addEventListener('beforeunload', () => { if (pool) pool.kill(); });
 })();
 </script>
 </body></html>
