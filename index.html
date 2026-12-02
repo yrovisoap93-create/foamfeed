@@ -1933,19 +1933,21 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     const b = ax === 'v' ? w(x0, u0, v0 + L) : w(x0 + dir[0] * L / 2, u0 + dir[1] * L / 2, v0 + r);
     return { a, b, r, mu: Math.max(0, o.mu == null ? 0.3 : +o.mu), hits: 0, Fpk: 0 };
   }
-  /* Singulator knobs (Justin, 2026-12-02): two pins through the two Ø2 mm holes in the Mark 2 front cover (Body3), both on
-     the nip centre line, axis tilted ~25° from the cover normal (inward = toward the back plate and up the incline). They are
-     mechanically linked to the pill-width safety gate through a spring (lost motion): they slide in with the gate (link × its
-     travel) until they reach a servo-set stop, and the spring takes up the rest of the gate's stroke. The gate pushes 12-27 mm
-     but the holes need only 0-7 mm (13.8 mm reaches the back plate), so a rigid 1:1 link would drive them into the plate.
+  /* Singulator knobs (Justin, 2026-12-02): two pushrods through the two Ø2 mm holes in the Mark 2 front cover (Body3), both
+     on the nip centre line, axis tilted ~25° from the cover normal (inward = toward the back plate and up the incline).
+     They are thrown by the SAME actuator as the pill-width safety gate, rigidly: every mm the safety gate travels, the rods
+     travel too. So how deep they go is set in software by the safety-gate throw (per pill), and the hardware sets where the
+     rod tips sit at rest -- the rod length (rest_mm: tip position past the cover's inner face with the actuator at rest;
+     negative = recessed in the hole) -- plus their friction. depth = rest_mm + safety-gate travel.
+     The tip can't go through the back plate (13.8 mm along the hole); if a throw would push it there the rod bottoms out and
+     the readout warns (on the real machine that stalls the shared actuator -- shorten the rod or lower the throw).
      Bottom hole crosses the nip at the exit (u -4.6..1.7 for v 13.65..0), top hole above the top idler (u 33..39, entry).
      Frame-local mm (x across, u up the incline, v out of the plate), measured from the CAD hole walls (radius 1.00 mm). */
   const KNOB_HOLES = { bottom: [11.44, -9.02, 23.14], top: [11.50, 25.34, 30.33] }, KNOB_DIR = [0, 0.4191, -0.9080], KNOB_FACE_V = 12.5;
-  const KNOB_DEF = { top: true, bottom: true, link: 1, rest_mm: 0, r_mm: 0.95, mu: 0.3 };
-  // tip insertion (mm past the cover's inner face, along the hole) that leaves `clear` mm between the tip and the back plate
+  const KNOB_DEF = { top: true, bottom: true, rest_mm: -10.5, r_mm: 0.95, mu: 0.3 };
+  // tip depth (mm past the cover's inner face, along the hole) that leaves `clear` mm between the tip and the back plate
   const knobInsFor = (clear, sh) => (KNOB_FACE_V + (sh || 0) - clear) / -KNOB_DIR[2];
-  function knobClearTarget(sim, C) { const p = sim.pillSpec || {}, s = p.shape || 'tablet'; let L = p.L ?? p.W ?? 8, W = p.W ?? 8, T = p.T ?? W; if (s === 'capsule' || s === 'sphere') T = W; if (s === 'sphere') L = W;
-    const d = [L, W, T].map(Number).sort((a, b) => b - a); return Math.max(0.5, ((C && C.knob_clear_k) ?? 1.3) * d[1]); }   // room for one pill's width, not two side by side
+  const knobClearAt = (ins, sh) => KNOB_FACE_V + (sh || 0) + ins * KNOB_DIR[2];   // tip-to-back-plate gap at a depth
   function setKnobs(sim, cfg) {
     if (!cfg || !(cfg.top || cfg.bottom)) { sim.knobs = null; sim.knobCfg = null; return null; }
     const c = Object.assign({}, KNOB_DEF, cfg), old = sim.knobs || [];
@@ -1953,13 +1955,12 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     knobsUpdate(sim); return sim.knobs;
   }
   function knobsUpdate(sim) {
-    const K = sim.knobs; if (!K) return; const c = sim.knobCfg, C = sim.ctrl, sf = sim.safety, sh = vShift(sim.W * 1e3);   // the cover (and its holes) moves with the belt width
-    const linked = c.link * (sf ? sf.off * 1e3 : 0);
-    const auto = !C || C.knob_auto !== false, clear = auto ? knobClearTarget(sim, C) : Math.max(0.3, +((C && C.knob_clear_mm) ?? 9));
-    const stop = Math.min(knobInsFor(0.3, sh), knobInsFor(clear, sh));   // servo stop: tip `clear` mm off the back plate, never through it
-    const ins = Math.max(-6, Math.min(stop, c.rest_mm + linked));
-    sim.knobState = { stop, clear, ins, tipV: KNOB_FACE_V + sh + ins * KNOB_DIR[2], linked, atStop: c.rest_mm + linked >= stop };
-    for (const k of K) { const p0 = [k.p0[0], k.p0[1], k.p0[2] + sh], sF = (KNOB_FACE_V - k.p0[2]) / KNOB_DIR[2], s1 = sF + ins, s0 = s1 - 20;   // pin: tip at s1, 20 mm of it back up the hole
+    const K = sim.knobs; if (!K) return; const c = sim.knobCfg, sf = sim.safety, sh = vShift(sim.W * 1e3);   // the cover (and its holes) moves with the belt width
+    const travel = sf ? sf.off * 1e3 : 0, throwMM = sf ? sf.push * 1e3 : 0, plate = knobInsFor(0.3, sh);
+    const want = c.rest_mm + travel, ins = Math.max(-30, Math.min(plate, want)), full = c.rest_mm + throwMM;
+    sim.knobState = { ins, travel, throwMM, rest: c.rest_mm, full: Math.min(plate, full), clearNow: knobClearAt(ins, sh), clearFull: knobClearAt(Math.min(plate, full), sh),
+      bottomed: full > plate, plateDepth: plate };
+    for (const k of K) { const p0 = [k.p0[0], k.p0[1], k.p0[2] + sh], sF = (KNOB_FACE_V - k.p0[2]) / KNOB_DIR[2], s1 = sF + ins, s0 = s1 - 20;   // rod: tip at s1, 20 mm of it back up the hole
       const w = s => [0, 1, 2].map(j => sim.O[j] + (p0[0] + s * KNOB_DIR[0]) * 1e-3 * sim.EX[j] + (p0[1] + s * KNOB_DIR[1]) * 1e-3 * sim.EU[j] + (p0[2] + s * KNOB_DIR[2]) * 1e-3 * sim.EV[j]);
       const tip = w(s1 - k.r * 1e3), back = w(s0); k.a = back; k.b = tip; k.ins = ins;
       k._hl = 0.5 * Math.hypot(tip[0] - back[0], tip[1] - back[1], tip[2] - back[2]); k._m = [0, 1, 2].map(j => 0.5 * (tip[j] + back[j])); }
@@ -2351,7 +2352,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
       const T = { Float32Array, Float64Array, Uint32Array, Int32Array, Uint8Array, Int8Array, Uint16Array, Int16Array }[o.$ta]; return new T(bin.buffer, bin.byteOffset, bin.byteLength / T.BYTES_PER_ELEMENT); }
     const r = {}; for (const k in o) r[k] = specDecode(o[k]); return r;
   }
-  const TUNE_CTRL_KEYS = ['ramp_ms', 'stop_delay_ms', 'timeout_s', 'gap_ms', 'vib_with_motor', 'trigger', 'backup', 'backup_mm', 'backup_mm_s', 'backlash_deg', 'gate_close_ms', 'gate_wait_s', 'wait_gate', 'snap_on_double', 'release_wait_s', 'gate_open_on', 'probe_check', 'stack_tol_pct', 'min_gap_mm', 'gate_lead_ms', 'vib_s1', 'clear_max_s', 'clear_retries', 'safety_on', 'safety_auto', 'safety_push_mm', 'safety_margin_mm', 'safety_speed_mm_s', 'knob_auto', 'knob_clear_k', 'knob_clear_mm'];
+  const TUNE_CTRL_KEYS = ['ramp_ms', 'stop_delay_ms', 'timeout_s', 'gap_ms', 'vib_with_motor', 'trigger', 'backup', 'backup_mm', 'backup_mm_s', 'backlash_deg', 'gate_close_ms', 'gate_wait_s', 'wait_gate', 'snap_on_double', 'release_wait_s', 'gate_open_on', 'probe_check', 'stack_tol_pct', 'min_gap_mm', 'gate_lead_ms', 'vib_s1', 'clear_max_s', 'clear_retries', 'safety_on', 'safety_auto', 'safety_push_mm', 'safety_margin_mm', 'safety_speed_mm_s'];
   function tuneTrial(spec, soft, o) {
     o = Object.assign({ seed: 1, load: 20, doses: 8, rh: null, settle_s: 0.6, gap_s: 0.6 }, o || {}); soft = soft || {};
     const w0 = Date.now(), cp = x => x == null ? x : JSON.parse(JSON.stringify(x));
@@ -2466,7 +2467,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     const best = (finals.length ? finals : ranking)[0], baseC = cands[0];
     return { stopped: stop, plan: P, space: space.map(s => s.key), seeds, elapsed_s: (Date.now() - t0) / 1000, jobs: jobsDone.n, best: best ? view(best) : null, base: baseC.trials.length ? view(baseC) : null, ranking: ranking.slice(0, 20).map(view) };
   }
-  return { KNOB_HOLES, KNOB_DIR, KNOB_FACE_V, knobInsFor, knobClearTarget, createSim, gelTackFactor, tuneSearch, TUNE_SPACE, TUNE_PRESETS, wilsonUB, tuneTrial, tuneScore, tuneSum, specDecode, TUNE_W, gateStroke, safetyAutoPush, safetyWidth, gateBlockTimeOpen, exitPlan, exitModel, pctl: (a, p) => pct(a, p), gateTravelFor, rayTri, dustUpdate, dustLand, dustRayY, dustGateDown, dustMovers, beltPoint, newCtrl, newSensor, sensorGeom, triGrid, autoGap, singFrame, dustCover, dustAgg, feedStats, PILL_MATS, DUST_KAPPA, throatMesh, normThroat, THROAT0, frontProfile, uMap, setGeom0, glassMesh, glassBoxes, xformShell, shellMap, shellPart, cutBeltSlot, normGeom, GEOM0, vShift, CSET_T, GLASS, texH, makePillType, foamStress, foamFromPreset, FOAMS, shore00ToE, EToShore00, DEFAULTS, normSpec, buildBeltTables, depthFn, rng, closestPtTri };
+  return { KNOB_HOLES, KNOB_DIR, KNOB_FACE_V, knobInsFor, knobClearAt, createSim, gelTackFactor, tuneSearch, TUNE_SPACE, TUNE_PRESETS, wilsonUB, tuneTrial, tuneScore, tuneSum, specDecode, TUNE_W, gateStroke, safetyAutoPush, safetyWidth, gateBlockTimeOpen, exitPlan, exitModel, pctl: (a, p) => pct(a, p), gateTravelFor, rayTri, dustUpdate, dustLand, dustRayY, dustGateDown, dustMovers, beltPoint, newCtrl, newSensor, sensorGeom, triGrid, autoGap, singFrame, dustCover, dustAgg, feedStats, PILL_MATS, DUST_KAPPA, throatMesh, normThroat, THROAT0, frontProfile, uMap, setGeom0, glassMesh, glassBoxes, xformShell, shellMap, shellPart, cutBeltSlot, normGeom, GEOM0, vShift, CSET_T, GLASS, texH, makePillType, foamStress, foamFromPreset, FOAMS, shore00ToE, EToShore00, DEFAULTS, normSpec, buildBeltTables, depthFn, rng, closestPtTri };
 });
 </script>
 <script>/* FoamFeed app: WebGL2 renderer + UI around engine.js (FF) */
@@ -2484,7 +2485,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     foamName: 'Silicone sponge', shore: 40, thick: 4.5, rpm: 12, g: 9.81, speed: 1, dtMode: 1e-4,
     pill: { shape: 'tablet', W: 8, L: 8, T: 3.5, edge: 0.8, density: 1300, muFoam: 0.6, muHard: 0.35, rest: 0.35 },
     count: 10, paused: false, sectionOn: false, sectionX: 22.5, hopperAlpha: 0.22, shellAlpha: 0.12, showHeat: true, camPhase: 0, camBump: 1, vib: { on: true, freq: 40, accel_g: 0.5, axis: 'plate' },
-    geom: { bot: 0, top: 0, W: 8 }, hopFollow: true, wearX: 1, throat: { on: false, width: 39, sideDeg: 0, depth: 9, frontDeg: 41 }, crushN: null, loadCol: false, dustShow: true, dustTack: true, dustStatic: 1, sing: { on: false, axis: 'v', u_mm: 11, x_mm: 0, v_mm: 0, len_mm: 3, r_mm: 1.5, mu: 0.3 }, knobs: { top: false, bottom: false, link: 1, rest_mm: 0, r_mm: 0.95, mu: 0.3 }, ctrl: null,   // belt layout: idler offsets from the CAD (mm), belt width (mm); foam-wear time-lapse
+    geom: { bot: 0, top: 0, W: 8 }, hopFollow: true, wearX: 1, throat: { on: false, width: 39, sideDeg: 0, depth: 9, frontDeg: 41 }, crushN: null, loadCol: false, dustShow: true, dustTack: true, dustStatic: 1, sing: { on: false, axis: 'v', u_mm: 11, x_mm: 0, v_mm: 0, len_mm: 3, r_mm: 1.5, mu: 0.3 }, knobs: { top: false, bottom: false, rest_mm: -10.5, r_mm: 0.95, mu: 0.3 }, ctrl: null,   // belt layout: idler offsets from the CAD (mm), belt width (mm); foam-wear time-lapse
   };
   let sim = null, pending = null;
 
@@ -3030,7 +3031,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   $('geoReset').onclick = () => { S.geom = { bot: 0, top: 0, W: 8 }; syncUI(); applyGeom(); };
 
   /* ---- sensors + feed control (engine: newCtrl / ctrlStep) */
-  function CT_DEF() { return { mode: 'feed', ramp_ms: 20, stop_delay_ms: 0, timeout_s: 15, gap_ms: 300, vib_with_motor: true, trigger: 1, backup: false, backup_mm: 2, backup_mm_s: 5, backlash_deg: 0.5, gate_close_ms: 10, gate_wait_s: 3, wait_gate: true, snap_on_double: true, release_wait_s: 0.5, gate_open_on: 'jit', probe_check: false, stack_tol_pct: 30, min_gap_mm: 0, gate_lead_ms: 30, vib_s1: true, clear_max_s: 5, clear_retries: 10, cal_pills: 3, knob_auto: true, knob_clear_k: 1.3, knob_clear_mm: 9, gate_stroke_mm: 17, gate_speed: 0.10, safety_on: true, safety_auto: true, safety_push_mm: 6, safety_margin_mm: 1, safety_speed_mm_s: 50, n: 1, sel: 1,
+  function CT_DEF() { return { mode: 'feed', ramp_ms: 20, stop_delay_ms: 0, timeout_s: 15, gap_ms: 300, vib_with_motor: true, trigger: 1, backup: false, backup_mm: 2, backup_mm_s: 5, backlash_deg: 0.5, gate_close_ms: 10, gate_wait_s: 3, wait_gate: true, snap_on_double: true, release_wait_s: 0.5, gate_open_on: 'jit', probe_check: false, stack_tol_pct: 30, min_gap_mm: 0, gate_lead_ms: 30, vib_s1: true, clear_max_s: 5, clear_retries: 10, cal_pills: 3, gate_stroke_mm: 17, gate_speed: 0.10, safety_on: true, safety_auto: true, safety_push_mm: 6, safety_margin_mm: 1, safety_speed_mm_s: 50, n: 1, sel: 1,
     sensors: [{ on: true, zone: 'probe', up_mm: 22 }, { on: true, zone: 'exit', below_mm: 0, count_on: 'clear' }, { on: true, zone: 'gate', pos_mm: 4 }].map(o => Object.assign({ side_mm: 0, axis: 'frontback', beam_mm: 1, response_ms: 0.5, min_block_ms: 1, min_clear_ms: 5, count_on: 'break' }, o)) }; }
   function ctS() { if (!S.ctrl || !Array.isArray(S.ctrl.sensors)) S.ctrl = CT_DEF(); if (S.ctrl.sensors.length && !S.ctrl.sensors[0].zone) { const o = S.ctrl.sensors[0]; S.ctrl.sensors = []; S.ctrl.trigger = 1; S.ctrl.sel = 1; S.ctrl._old = o; } const d = CT_DEF(); for (const k in d) if (S.ctrl[k] == null) S.ctrl[k] = d[k]; S.ctrl.sensors = d.sensors.map((x, i) => Object.assign(x, S.ctrl.sensors[i] || {})); if (S.ctrl._old) { for (const k of ['below_mm', 'side_mm', 'axis', 'beam_mm', 'response_ms', 'min_block_ms', 'count_on']) if (S.ctrl._old[k] != null) S.ctrl.sensors[1][k] = S.ctrl._old[k]; delete S.ctrl._old; }
     if (S.ctrl.sensors[0] && S.ctrl.sensors[0].zone === 'entry') { S.ctrl.sensors[0].zone = 'probe'; S.ctrl.sensors[0].up_mm = 22; delete S.ctrl.sensors[0].pos_mm; }   // S1 is now the in-conveyor length probe
@@ -3039,7 +3040,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     if (!sim) return; const c = ctS();
     if (!sim.ctrl) { sim.ctrl = FFx.newCtrl({ trigger: c.trigger, sensors: c.sensors.map(x => Object.assign({}, x)) }); }
     const C = sim.ctrl, was = C.mode; if (typeof calPut === 'function') calPut(C);
-    for (const k of ['knob_auto', 'knob_clear_k', 'knob_clear_mm', 'cal_pills', 'ramp_ms', 'stop_delay_ms', 'timeout_s', 'gap_ms', 'vib_with_motor', 'trigger', 'backup', 'backup_mm', 'backup_mm_s', 'backlash_deg', 'gate_close_ms', 'gate_wait_s', 'wait_gate', 'snap_on_double', 'release_wait_s', 'gate_open_on', 'probe_check', 'stack_tol_pct', 'min_gap_mm', 'gate_lead_ms', 'vib_s1', 'clear_max_s', 'clear_retries', 'safety_on', 'safety_auto', 'safety_push_mm', 'safety_margin_mm', 'safety_speed_mm_s']) if (c[k] !== undefined) C[k] = c[k];
+    for (const k of ['cal_pills', 'ramp_ms', 'stop_delay_ms', 'timeout_s', 'gap_ms', 'vib_with_motor', 'trigger', 'backup', 'backup_mm', 'backup_mm_s', 'backlash_deg', 'gate_close_ms', 'gate_wait_s', 'wait_gate', 'snap_on_double', 'release_wait_s', 'gate_open_on', 'probe_check', 'stack_tol_pct', 'min_gap_mm', 'gate_lead_ms', 'vib_s1', 'clear_max_s', 'clear_retries', 'safety_on', 'safety_auto', 'safety_push_mm', 'safety_margin_mm', 'safety_speed_mm_s']) if (c[k] !== undefined) C[k] = c[k];
     if (sim.safety) { const s = sim.safety; s.speed = Math.max(1, c.safety_speed_mm_s ?? 50) * 1e-3; const tp = S.pill && S.pill.safety_push_mm; s.auto = tp == null ? FFx.safetyAutoPush(sim, (c.safety_margin_mm ?? 1) * 1e-3) : null; s.push = s.auto ? s.auto.push : Math.max(0, tp) * 1e-3; s.max = (s.prof.w.length - 1) * s.prof.dy; }
     if (sim.gate) { const g = sim.gate, st = Math.min(c.gate_stroke_mm ?? 17, (g.link.wall || 99) - (g.base || 0)); g.strokeMM = st; g.travel = FFx.gateTravelFor(g, (g.base || 0) + st); sim.gate.speed = c.gate_speed; }
     c.sensors.forEach((x, i) => { for (const k of ['on', 'zone', 'pos_mm', 'up_mm', 'below_mm', 'side_mm', 'axis', 'beam_mm', 'response_ms', 'min_block_ms', 'min_clear_ms', 'count_on']) if (x[k] !== undefined) C.sensors[i][k] = x[k]; });
@@ -3611,34 +3612,35 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   /* singulator knobs through the two front-cover holes (engine setKnobs): hardware on/off + link in S.knobs (shared by the
      bank); where the servo stop sits is software (controller knob_auto / knob_clear_k / knob_clear_mm, per dispenser) */
   $('r_sing').closest('.kv').insertAdjacentHTML('afterend', `<h2>Singulator knobs (front-cover holes)</h2>
-<small>Two Ø2 mm pins through the holes in the front cover, on the nip centre line: the bottom one at the exit, the top one above the top roller. They are pushed in together with the pill-width safety bar (spring link) until they hit a servo-set stop, so the channel in front of them only has room for one pill, not two side by side.</small>
-<div class="row"><label for="knTop" title="pin through the upper hole (entry, above the top roller)">Top knob</label><input type="checkbox" id="knTop" style="justify-self:start"></div>
-<div class="row"><label for="knBot" title="pin through the lower hole (at the exit, by the bottom roller)">Bottom knob</label><input type="checkbox" id="knBot" style="justify-self:start"></div>
-<div class="row"><label for="knAuto" title="Auto: the servo stop leaves (pill width × factor) between the pin tip and the back plate — room for one pill, not two. Manual: set the gap yourself.">Servo stop</label><select id="knAuto" style="grid-column:2/4"><option value="1">Auto from the pill</option><option value="0">Manual</option></select></div>
-<div class="row"><label for="knK" title="gap left between the pin tip and the back plate, as a multiple of the pill's width (1 = touching a single pill, 2 = two pills fit)">Gap × pill width</label><input type="range" id="knK" min="1" max="2" step="0.05" value="1.3"><span class="v"><span id="knKV">1.3</span></span></div>
-<div class="row"><label for="knClear" title="manual: gap between the pin tip and the back plate (belt is 13.65 mm wide; 13.65 = pin flush, no effect)">Gap (manual)</label><input type="range" id="knClear" min="0.5" max="14" step="0.1" value="9"><span class="v"><span id="knClearV">9</span> mm</span></div>
-<div class="row"><label for="knLink" title="pin travel per mm of safety-bar travel before it reaches its stop (1 = same distance)">Link ratio</label><input type="range" id="knLink" min="0.25" max="1.5" step="0.05" value="1"><span class="v"><span id="knLinkV">1</span></span></div>
-<div class="row"><label for="knMu" title="pill-pin friction (polished steel / acetal ~0.2, PLA ~0.35)">Friction</label><input type="range" id="knMu" min="0" max="1" step="0.02" value="0.3"><span class="v"><span id="knMuV">0.3</span></span></div>
+<small>Two Ø2 mm pushrods through the holes in the front cover, on the nip centre line: the bottom one at the exit, the top one above the top roller. The safety-gate actuator throws them too, the same distance, so how deep they go is set per pill by the safety-gate throw (Per pill tab). Here: the rods themselves.</small>
+<div class="row"><label for="knTop" title="pushrod through the upper hole (entry, above the top roller)">Top knob</label><input type="checkbox" id="knTop" style="justify-self:start"></div>
+<div class="row"><label for="knBot" title="pushrod through the lower hole (at the exit, by the bottom roller)">Bottom knob</label><input type="checkbox" id="knBot" style="justify-self:start"></div>
+<div class="row"><label for="knRod" title="Pushrod length, given as where its tip sits with the actuator at rest: mm past the inside face of the front cover (negative = tucked back inside the hole). A longer rod = higher number. Depth when thrown = this + the safety-gate throw.">Pushrod length (tip at rest)</label><input type="range" id="knRod" min="-30" max="8" step="0.1" value="-10.5"><span class="v"><span id="knRodV">-10.5</span> mm</span></div>
+<div class="row"><label for="knMu" title="pill-rod friction (polished steel / acetal ~0.2, PLA ~0.35)">Friction</label><input type="range" id="knMu" min="0" max="1" step="0.02" value="0.3"><span class="v"><span id="knMuV">0.3</span></span></div>
 <div class="kv"><b>Knobs</b><span id="r_knob">—</span></div>`);
+  // software side: shown with the safety gate's throw (what actually sets the knobs' depth for this pill)
+  $('r_safety').closest('.kv').insertAdjacentHTML('afterend', '<div class="kv"><b>Singulator knobs</b><span id="r_knobSw">off (Machine tab → Singulator knobs)</span></div>');
   let knobGL = [], knobIns = null;
   function applyKnobs() { if (!sim) return; const K = S.knobs || {}; sim.setKnobs(K.top || K.bottom ? K : null); knobIns = null; }
-  function knobMeshes() {   // the pins move with the safety bar: rebuild their meshes when they have moved
+  function knobMeshes() {   // the rods move with the safety gate: rebuild their meshes when they have moved
     const K = sim && sim.knobs; if (!K) { if (knobGL.length) { knobGL.forEach(freeMesh); knobGL = []; } return knobGL; }
     if (knobIns == null || Math.abs(K[0].ins - knobIns) > 0.02 || knobGL.length !== K.length) { knobGL.forEach(freeMesh); knobGL = K.map(k => capsuleMesh(k.a.map(x => x * 1e3), k.b.map(x => x * 1e3), k.r * 1e3)); knobIns = K[0].ins; }
     return knobGL;
   }
   $('knTop').onchange = () => { S.knobs.top = $('knTop').checked; applyKnobs(); };
   $('knBot').onchange = () => { S.knobs.bottom = $('knBot').checked; applyKnobs(); };
-  for (const [id, k] of [['knLink', 'link'], ['knMu', 'mu']]) hook(id, v => { S.knobs[k] = +v; applyKnobs(); });
-  $('knAuto').onchange = () => { ctS().knob_auto = $('knAuto').value === '1'; applyCtrl(); knobUI(); };
-  for (const [id, k] of [['knK', 'knob_clear_k'], ['knClear', 'knob_clear_mm']]) hook(id, v => { ctS()[k] = +v; applyCtrl(); });
-  function knobUI() { const K = S.knobs || (S.knobs = { top: false, bottom: false, link: 1, rest_mm: 0, r_mm: 0.95, mu: 0.3 }), c = ctS();
-    $('knTop').checked = !!K.top; $('knBot').checked = !!K.bottom; $('knAuto').value = c.knob_auto === false ? '0' : '1';
-    for (const [id, v] of [['knK', c.knob_clear_k ?? 1.3], ['knClear', c.knob_clear_mm ?? 9], ['knLink', K.link ?? 1], ['knMu', K.mu ?? 0.3]]) { $(id).value = v; $(id + 'V').textContent = v; }
-    $('knK').closest('.row').style.display = c.knob_auto === false ? 'none' : ''; $('knClear').closest('.row').style.display = c.knob_auto === false ? '' : 'none'; }
-  function knobReadout() { const st = sim && sim.knobState, K = sim && sim.knobs; if (!K || !st) { $('r_knob').textContent = 'off'; return; }
-    const h = K.reduce((a, k) => a + k.hits, 0), F = Math.max(...K.map(k => k.Fpk));
-    $('r_knob').textContent = `stop: tip ${fmt(st.clear, 1)} mm off the plate (${fmt(Math.max(0, st.stop), 1)} mm in) · now ${fmt(Math.max(0, st.ins), 1)} mm in${st.atStop ? ' (at stop)' : ''} · ${h ? 'pill touching' : 'no contact'}, peak ${fmt(F, 2)} N`;
+  for (const [id, k] of [['knRod', 'rest_mm'], ['knMu', 'mu']]) hook(id, v => { S.knobs[k] = +v; applyKnobs(); });
+  function knobUI() { const K = S.knobs || (S.knobs = { top: false, bottom: false, rest_mm: -10.5, r_mm: 0.95, mu: 0.3 });
+    if (K.rest_mm == null) K.rest_mm = -10.5; delete K.link;
+    $('knTop').checked = !!K.top; $('knBot').checked = !!K.bottom;
+    for (const [id, v] of [['knRod', K.rest_mm], ['knMu', K.mu ?? 0.3]]) { $(id).value = v; $(id + 'V').textContent = v; } }
+  function knobReadout() { const st = sim && sim.knobState, K = sim && sim.knobs;
+    if (!K || !st) { $('r_knob').textContent = 'off'; $('r_knobSw').textContent = 'off (Machine tab → Singulator knobs)'; return; }
+    const h = K.reduce((a, k) => a + k.hits, 0), F = Math.max(...K.map(k => k.Fpk)), d = x => `${fmt(Math.max(0, x), 1)} mm in`;
+    const full = st.full > 0 ? `${d(st.full)}, tip ${fmt(st.clearFull, 1)} mm off the back plate` : `still inside the hole (${fmt(-st.full, 1)} mm short of the cover face)`;
+    const warn = st.bottomed ? ' ⚠ rod bottoms on the back plate — shorten the rod or lower the throw' : '';
+    $('r_knobSw').textContent = `at full throw (${fmt(st.throwMM, 1)} mm): ${full}${warn}`;
+    $('r_knob').textContent = `now ${d(st.ins)} · at full throw ${st.full > 0 ? d(st.full) + `, ${fmt(st.clearFull, 1)} mm off the plate` : 'not reaching the channel'}${warn} · ${h ? 'pill touching' : 'no contact'}, peak ${fmt(F, 2)} N`;
     K.forEach(k => k.hits = 0); }
   function singUI() { knobUI(); const g = S.sing; $('sgOn').checked = !!g.on; $('sgAxis').value = g.axis; for (const [id, k] of [['sgU', 'u_mm'], ['sgX', 'x_mm'], ['sgV', 'v_mm'], ['sgLen', 'len_mm'], ['sgR', 'r_mm'], ['sgMu', 'mu']]) { $(id).value = g[k]; $(id + 'V').textContent = g[k]; } $('dustTack').checked = !!S.dustTack; $('dustStatic').value = S.dustStatic; $('dustStaticV').textContent = S.dustStatic; }
   /* ================================================================ dispenser bank */
@@ -4197,7 +4199,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     card('vib', SW, 'Vibrator', [sc || scopeNote(), ...rest('Vibration (speaker)'), ...take(['ctVib', 'ctVibS1'])]); }
   card('backup', SW, 'Back-up after each pill', [scopeNote(), ...take(['ctBack', 'ctBackMm', 'ctBackV'])]);
   card('gate', SW, 'Exit gate', [scopeNote(), ...span('gtOpenOn', 'r_gate')]);
-  card('safety', SW, 'Safety bar & knob stops', [scopeNote(), ...span('sfOn', 'r_safety'), ...take(['knAuto', 'knK', 'knClear'])]);
+  card('safety', SW, 'Safety gate & knob throw', [scopeNote(), ...span('sfOn', 'r_safety'), ...take(['r_knobSw'])]);
   card('checks', SW, 'Double-feed checks', [scopeNote(), ...take(['pbOn', 'pbCal']), ...span('pbTol', 'r_probe')]);
   // --- hardware: the physical machine, shared by every cartridge
   card('model', HW, 'Machine model', rest('Machine model'));
@@ -4278,7 +4280,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     vib: () => /ON/.test(txt('vibBtn')) ? `ON · ${txt('vibF')} Hz · ${txt('vibA')} g` : 'off',
     backup: () => on('ctBack') ? `${txt('ctBackMm')} mm at ${txt('ctBackV')} mm/s` : 'off',
     gate: () => `opens: ${txt('gtOpenOn')}`,
-    safety: () => (on('sfOn') ? 'safety bar on' : 'safety bar off') + (S_().knobs && (S_().knobs.top || S_().knobs.bottom) ? ` · knob stop ${$('knAuto') && $('knAuto').value === '1' ? txt('knK') + ' × pill width' : txt('knClear') + ' mm'}` : ''),
+    safety: () => (on('sfOn') ? 'safety gate on' : 'safety gate off') + (S_().knobs && (S_().knobs.top || S_().knobs.bottom) ? ' · knobs follow its throw' : ''),
     checks: () => `S1 check ${on('pbOn') ? 'on' : 'off'} · ${txt('pbCal') || 3} calibration pills · ${txt('pbTries')} retries`,
     model: () => (txt('mdInfo').split('.')[0] || '').slice(0, 48),
     layout: () => `${txt('geoW')} mm wide`,
@@ -4287,7 +4289,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     drive: () => { const c = txt('camShape'); return (/pick/.test(c) ? 'CAD cam' : c) + ` · backlash ${txt('ctLash')}°`; },
     container: () => (on('thOn') ? `custom throat ${txt('thW')} mm` : 'CAD throat') + (/original/i.test(txt('hopInfo')) || !txt('hopInfo') ? '' : ' · custom container'),
     sing: () => on('sgOn') ? `${txt('sgAxis').split(' ')[0]} r ${txt('sgR')} mm · μ ${txt('sgMu')}` : 'off',
-    knobs: () => { const t = on('knTop'), b = on('knBot'); return t || b ? [t && 'top', b && 'bottom'].filter(Boolean).join(' + ') + ` · link ${txt('knLink')}` : 'off'; },
+    knobs: () => { const t = on('knTop'), b = on('knBot'); return t || b ? [t && 'top', b && 'bottom'].filter(Boolean).join(' + ') + ` · rod tip ${txt('knRod')} mm at rest` : 'off'; },
     sensors: () => 'S1 probe · S2 exit · S3 gate',
     xp: () => { const n = +(($('xpSel') || {}).dataset || {}).n || 0; return n ? `${n} part${n > 1 ? 's' : ''}` : 'none'; },
     hum: () => `room ${txt('hmAmb')} % · chamber ${txt('hmDes')} %`,
