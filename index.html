@@ -4153,6 +4153,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   { const css = document.createElement('style'); css.textContent = `@media (max-width:820px){#uiFind{font-size:16px!important}}
 #uiTabs{display:flex;gap:4px;margin:6px 0 2px}#uiTabs button{flex:1;padding:7px 4px;font-size:12px;line-height:1.25;border-radius:7px;opacity:.7}
 #uiTabs button.on{opacity:1;outline:2px solid #5aa9ff;font-weight:600}#uiTabs small{display:block;font-weight:400;opacity:.75;font-size:10.5px}
+#app aside .sech{min-width:0}#app aside .sech .ttl{flex:0 0 auto;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#app aside .sech .sum{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #uiTabHint{font-size:11.5px;opacity:.8;margin:2px 2px 8px;line-height:1.35}.sec.tabOff{display:none}#uiTabs b.n{font-size:10px;opacity:.8}`;
     document.head.appendChild(css); }   // iOS zooms on inputs under 16px
   const setOpen = (sec, o) => { sec.classList.toggle('open', o); const h = sec.querySelector('.sech'); if (h) h.setAttribute('aria-expanded', String(o)); };
@@ -4187,29 +4188,29 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   { const phys = span('pFri', 'pRest'), nodes = rest('Pills').filter(n => !phys.includes(n)), cnt = srcOf('count'), at = cnt ? nodes.indexOf(cnt.el) : nodes.length;
     if (phys.length) nodes.splice(at < 0 ? nodes.length : at, 0, sub('Surface & physics (friability, tack, density, friction, bounce)', phys));
     card('pill', SW, 'Pill in this cartridge', nodes, true); }
-  card('bank', SW, 'Dispenser bank (which cartridge you are tuning)', rest('Dispenser bank'));
+  card('bank', SW, 'Dispenser bank', rest('Dispenser bank'));
   { const sc = srcBody['Sensors & feed control'] && srcBody['Sensors & feed control'].querySelector('.bkScope');
-    card('dispense', SW, 'Dispense (run it)', [sc, ...take(['ctMode', 'btnLogic', 'ctN', 'btnFeed', 'rejBox', 'r_ct'])].filter(Boolean), true); }
+    card('dispense', SW, 'Dispense', [sc, ...take(['ctMode', 'btnLogic', 'ctN', 'btnFeed', 'rejBox', 'r_ct'])].filter(Boolean), true); }
   { const sc = srcBody['Drive'] && srcBody['Drive'].querySelector('.bkScope');
-    card('speed', SW, 'Belt speed & feed timing', [sc || scopeNote(), ...take(['rpm', 'ctDelay', 'ctRamp', 'ctTimeout', 'ctGap'])]); }
+    card('speed', SW, 'Belt speed & timing', [sc || scopeNote(), ...take(['rpm', 'ctDelay', 'ctRamp', 'ctTimeout', 'ctGap'])]); }
   { const sc = srcBody['Vibration (speaker)'] && srcBody['Vibration (speaker)'].querySelector('.bkScope');
-    card('vib', SW, 'Vibrator (hopper shaker)', [sc || scopeNote(), ...rest('Vibration (speaker)'), ...take(['ctVib', 'ctVibS1'])]); }
+    card('vib', SW, 'Vibrator', [sc || scopeNote(), ...rest('Vibration (speaker)'), ...take(['ctVib', 'ctVibS1'])]); }
   card('backup', SW, 'Back-up after each pill', [scopeNote(), ...take(['ctBack', 'ctBackMm', 'ctBackV'])]);
-  card('gate', SW, 'Exit gate (servo timing)', [scopeNote(), ...span('gtOpenOn', 'r_gate')]);
-  card('safety', SW, 'Safety bar & knob stops (sized to the pill)', [scopeNote(), ...span('sfOn', 'r_safety'), ...take(['knAuto', 'knK', 'knClear'])]);
-  card('checks', SW, 'Double-feed checks (S1 length, calibration, retries)', [scopeNote(), ...take(['pbOn', 'pbCal']), ...span('pbTol', 'r_probe')]);
+  card('gate', SW, 'Exit gate', [scopeNote(), ...span('gtOpenOn', 'r_gate')]);
+  card('safety', SW, 'Safety bar & knob stops', [scopeNote(), ...span('sfOn', 'r_safety'), ...take(['knAuto', 'knK', 'knClear'])]);
+  card('checks', SW, 'Double-feed checks', [scopeNote(), ...take(['pbOn', 'pbCal']), ...span('pbTol', 'r_probe')]);
   // --- hardware: the physical machine, shared by every cartridge
-  card('model', HW, 'Machine model (STEP assembly)', rest('Machine model'));
+  card('model', HW, 'Machine model', rest('Machine model'));
   card('layout', HW, 'Belt position & width', rest('Belt layout'));
-  card('foam', HW, 'Foam belts (material, thickness)', rest('Foam belts'));
+  card('foam', HW, 'Foam belts', rest('Foam belts'));
   card('tex', HW, 'Belt surface texture', rest('Belt texture'));
-  card('drive', HW, 'Drive train (cams, tire, gear backlash)', [...take(['camPhase', 'camBump', 'ctLash']), ...span('geoCam', 'camInfo')]);
-  card('container', HW, 'Container & hopper throat', [...span('geoHop', 'hopInfo'), ...rest('Hopper throat')]);
-  card('sing', HW, 'Singulator bump (entry peg)', rest('Singulator (bump at the entry)'));
-  card('knobs', HW, 'Singulator knobs (front-cover holes)', rest('Singulator knobs (front-cover holes)'));
-  card('sensors', HW, 'Sensors S1–S3 (position, beam, timing)', [...span('snSel', 'snEdge'), ...rest('Sensors & feed control').filter(n => n.tagName === 'SMALL')]);
-  card('xp', HW, 'Import your own parts', rest('Imported parts'));
-  card('hum', ENV, 'Humidity (room & chamber)', rest('Humidity (chamber)'), true);
+  card('drive', HW, 'Drive train', [...take(['camPhase', 'camBump', 'ctLash']), ...span('geoCam', 'camInfo')]);
+  card('container', HW, 'Container & throat', [...span('geoHop', 'hopInfo'), ...rest('Hopper throat')]);
+  card('sing', HW, 'Singulator bump', rest('Singulator (bump at the entry)'));
+  card('knobs', HW, 'Singulator knobs', rest('Singulator knobs (front-cover holes)'));
+  card('sensors', HW, 'Sensors S1–S3', [...span('snSel', 'snEdge'), ...rest('Sensors & feed control').filter(n => n.tagName === 'SMALL')]);
+  card('xp', HW, 'Imported parts', rest('Imported parts'));
+  card('hum', ENV, 'Humidity', rest('Humidity (chamber)'), true);
   // leftovers: Geometry's intro / extra details join the drive-train card; anything else (future markup) gets its own
   // hardware card rather than vanishing
   { const d = CARDS.find(c => c.key === 'drive'); rest('Geometry').forEach(n => d.body.appendChild(n)); }
@@ -4219,7 +4220,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   const left = document.querySelector('#app > aside:not(.r)'), right = document.querySelector('#app > aside.r'), sections = [];
   function build(aside, side, c) {
     const sec = document.createElement('section'); sec.className = 'sec'; sec.dataset.t = c.key; if (c.tab) sec.dataset.tab = c.tab;
-    const h = document.createElement('button'); h.type = 'button'; h.className = 'sech'; h.innerHTML = '<span class="chev">▸</span><span class="ttl"></span><span class="sum"></span>'; h.querySelector('.ttl').textContent = c.title;
+    const h = document.createElement('button'); h.type = 'button'; h.className = 'sech'; h.innerHTML = '<span class="chev">▸</span><span class="ttl"></span><span class="sum"></span>'; h.querySelector('.ttl').textContent = c.title; h.title = c.title;
     let body = c.body; if (!body) { body = document.createElement('div'); body.className = 'secb'; for (const n of c.nodes) if (n) body.appendChild(n); }
     sec.append(h, body); aside.appendChild(sec);
     setOpen(sec, st[c.key] != null ? st[c.key] : !!c.open);
