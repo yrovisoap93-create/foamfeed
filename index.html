@@ -927,7 +927,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     // belt frame starts at the bottom idler: the cam (fixed in the CAD) sits at cu - uBot along the run
     const tables = buildBeltTables(Object.assign({}, cad.cam, { cu: cad.cam.cu - geom.uBot }), Lc, Rb);
     const foam = foamFromPreset(opts.foam || 'PU open-cell', opts.shore);
-    const sim = { tex: opts.tex || null, P, cad, foam, t: 0, steps: 0, theta: 0, S: 0, tables, Lc, Rb, W, XB, O, EX, EU, EV, U0, geom, dGB: geom.gapBot * 1e-3, dGT: geom.gapTop * 1e-3, dGmax: Math.max(0, geom.gapBot, geom.gapTop) * 0.5e-3, hopFollow: opts.hopperFollow !== false, wearT: 0, omegaCam: 0, thetaLoc: [0, 0] };
+    const sim = { tex: opts.tex || null, P, cad, foam, t: 0, steps: 0, theta: 0, S: 0, tables, Lc, Rb, W, XB, O, EX, EU, EV, U0, geom, dGB: geom.gapBot * 1e-3, dGT: geom.gapTop * 1e-3, dGmax: Math.max(0, geom.gapBot, geom.gapTop) * 0.5e-3, cuA: ((cad.cam && cad.cam.cu) ?? 12.18) * 1e-3, cuB: ((cad.cam && (cad.cam.cuB ?? cad.cam.cu)) ?? 12.13) * 1e-3, hopFollow: opts.hopperFollow !== false, wearT: 0, omegaCam: 0, thetaLoc: [0, 0] };
 
     const stat = [], shellStat = [];
     for (const p of cad.parts) if (p.role === 'hopper' || p.role === 'plate' || p.role === 'shell' || p.role === 'block') {   // outer shell: fixed, collides (pills bounce off it after the belts)
@@ -1007,7 +1007,8 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     sim.beltSpeed = () => P.rpm * TAU / 60 * P.driveRadius;
     sim.nipGap = function () {
       const tb = tables; let mxb = 0; for (let j = 0; j < tb.nth; j++) for (let i = 0; i < tb.nu; i++) mxb = Math.max(mxb, tb.Bp[j * tb.nu + i] - Rb);
-      const g0 = XB - 2 * (Rb + P.thickness); return { rest: g0 + sim.dGB, restTop: g0 + sim.dGT, min: XB - 2 * (Rb + P.thickness + mxb * P.camBump) + Math.min(sim.dGB, sim.dGT), maxBump: mxb };
+      const g0 = XB - 2 * (Rb + P.thickness), lift = [0, 1].map(b => { const L = sim.Lc, uc = (b === 0 ? sim.cuA : sim.cuB) - sim.U0, lin = 0.5 * sim.dGB + 0.5 * (sim.dGT - sim.dGB) * uc / L; return Math.max(0, -lin); });
+      return { rest: g0 + sim.dGB, restTop: g0 + sim.dGT, restMid: g0, pulleyLift: Math.max(...lift), min: XB - 2 * (Rb + P.thickness + mxb * P.camBump) + Math.min(sim.dGB, sim.dGT), maxBump: mxb };
     };
     return sim;
   }
@@ -1130,10 +1131,19 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   function _sideHit(n) { for (let k = 0; k < n; k++) if (_ap[k * 12 + 11] !== 0) return true; return false; }
   const _APN = 6000, _ap = new Float64Array(_APN * 12), _apg = new Float64Array(_APN), _qb = [1, 0, 0, 0];
 
-  /* Tapered nip (Justin, 2026-12-02): the gap between the belts can change at the bottom idlers (dGB) and at the top idlers
-     (dGT) independently; each belt moves out by half of it, so the nip centre line stays put (sensors, gate, knobs). In
-     between the change is linear in u. Modelled as a shear of each belt's x (cos of a <=10° tilt: <1.5 % on contact depth). */
-  const beltXc = (sim, b, u) => { const t = sim.Lc > 0 ? Math.min(1, Math.max(0, u / sim.Lc)) : 0, d = sim.dGB + (sim.dGT - sim.dGB) * t; return b === 0 ? -0.5 * d : sim.XB + 0.5 * d; };
+  /* Idler nip (Justin, 2026-12-02): the gap between the belts can change at the bottom idlers (dGB) and at the top idlers
+     (dGT) independently; each idler moves out (+) or in (-) by half of it. The drive pulley in the middle NEVER moves (its
+     axis is fixed by the worm gearing behind it), so each belt runs idler -> drive pulley -> idler: two straight spans that
+     meet at the pulley. If the idlers move IN far enough that the straight idler-to-idler line clears the pulley, the belt
+     lifts off it (no drive) and runs straight -- sim.pulleyLift reports by how much. Offsets are a shear of each belt's x
+     (<=10° tilt: <1.5 % on contact depth). o(u) = outward offset of belt b's centre line at u (m, from the bottom idler). */
+  function beltOff(sim, b, u) {
+    const L = sim.Lc; if (!(L > 0) || (!sim.dGB && !sim.dGT)) return 0;
+    const oB = 0.5 * sim.dGB, oT = 0.5 * sim.dGT, uc = Math.min(L * 0.95, Math.max(L * 0.05, (b === 0 ? sim.cuA : sim.cuB) - sim.U0)), t = Math.min(L, Math.max(0, u));
+    const lin = oB + (oT - oB) * t / L, piece = t <= uc ? oB * (1 - t / uc) : oT * (t - uc) / (L - uc);   // straight idler-idler / via the pulley
+    return Math.min(lin, piece);
+  }
+  const beltXc = (sim, b, u) => b === 0 ? -beltOff(sim, 0, u) : sim.XB + beltOff(sim, 1, u);
   function foamContact(sim, B, bi, sx, sy, sz, rs, belt, dt, si) {
     const P = sim.P, f = sim.foam, h = P.thickness, Rb = sim.Rb, Lc = sim.Lc;
     const sgn = belt === 0 ? 1 : -1;
@@ -2474,7 +2484,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     const best = (finals.length ? finals : ranking)[0], baseC = cands[0];
     return { stopped: stop, plan: P, space: space.map(s => s.key), seeds, elapsed_s: (Date.now() - t0) / 1000, jobs: jobsDone.n, best: best ? view(best) : null, base: baseC.trials.length ? view(baseC) : null, ranking: ranking.slice(0, 20).map(view) };
   }
-  return { beltXc, KNOB_HOLES, KNOB_DIR, KNOB_FACE_V, knobInsFor, knobClearAt, createSim, gelTackFactor, tuneSearch, TUNE_SPACE, TUNE_PRESETS, wilsonUB, tuneTrial, tuneScore, tuneSum, specDecode, TUNE_W, gateStroke, safetyAutoPush, safetyWidth, gateBlockTimeOpen, exitPlan, exitModel, pctl: (a, p) => pct(a, p), gateTravelFor, rayTri, dustUpdate, dustLand, dustRayY, dustGateDown, dustMovers, beltPoint, newCtrl, newSensor, sensorGeom, triGrid, autoGap, singFrame, dustCover, dustAgg, feedStats, PILL_MATS, DUST_KAPPA, throatMesh, normThroat, THROAT0, frontProfile, uMap, setGeom0, glassMesh, glassBoxes, xformShell, shellMap, shellPart, cutBeltSlot, normGeom, GEOM0, vShift, CSET_T, GLASS, texH, makePillType, foamStress, foamFromPreset, FOAMS, shore00ToE, EToShore00, DEFAULTS, normSpec, buildBeltTables, depthFn, rng, closestPtTri };
+  return { beltXc, beltOff, KNOB_HOLES, KNOB_DIR, KNOB_FACE_V, knobInsFor, knobClearAt, createSim, gelTackFactor, tuneSearch, TUNE_SPACE, TUNE_PRESETS, wilsonUB, tuneTrial, tuneScore, tuneSum, specDecode, TUNE_W, gateStroke, safetyAutoPush, safetyWidth, gateBlockTimeOpen, exitPlan, exitModel, pctl: (a, p) => pct(a, p), gateTravelFor, rayTri, dustUpdate, dustLand, dustRayY, dustGateDown, dustMovers, beltPoint, newCtrl, newSensor, sensorGeom, triGrid, autoGap, singFrame, dustCover, dustAgg, feedStats, PILL_MATS, DUST_KAPPA, throatMesh, normThroat, THROAT0, frontProfile, uMap, setGeom0, glassMesh, glassBoxes, xformShell, shellMap, shellPart, cutBeltSlot, normGeom, GEOM0, vShift, CSET_T, GLASS, texH, makePillType, foamStress, foamFromPreset, FOAMS, shore00ToE, EToShore00, DEFAULTS, normSpec, buildBeltTables, depthFn, rng, closestPtTri };
 });
 </script>
 <script>/* FoamFeed app: WebGL2 renderer + UI around engine.js (FF) */
@@ -2610,9 +2620,8 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   }
   const geomKey = () => [S.geom.bot, S.geom.top, S.geom.W, S.geom.gapBot || 0, S.geom.gapTop || 0, S.hopFollow, JSON.stringify(S.throat), S.thick, S.geom.top > 0 ? S.thick + '|' + texHmm() : ''].join('|');
   function texHmm() { try { return TEX.active ? TEX.hmax * 1e3 : 0; } catch (e) { return 0; } }
-  // tapered nip: x shift (mm) of belt b at frame-local u (mm, from the CAD bottom idler); each belt takes half the gap change
-  function beltDx(b, u) { const g = S.geom, uB = g.bot, uT = FFx.GEOM0.uTop + g.top, t = Math.min(1, Math.max(0, (u - uB) / Math.max(1e-6, uT - uB))), d = (g.gapBot || 0) + ((g.gapTop || 0) - (g.gapBot || 0)) * t; return (b === 0 ? -0.5 : 0.5) * d; }
-  const idlerDx = k => { const I = IDLERS[k]; return beltDx(I[3], I[2] === 'bot' ? S.geom.bot : FFx.GEOM0.uTop + S.geom.top); };
+  // idler nip: each idler moves out by half its gap change (the drive pulleys never move)
+  const idlerDx = k => { const I = IDLERS[k], d = I[2] === 'bot' ? (S.geom.gapBot || 0) : (S.geom.gapTop || 0); return (I[3] === 0 ? -0.5 : 0.5) * d; };
   function xformVerts(p, v0) {
     const g = S.geom, info = partInfo(p, v0); if (!g.bot && !g.top && !g.gapBot && !g.gapTop && Math.abs(g.W - FFx.GEOM0.W) < 1e-6) return v0;
     if (p.role === 'plate' || p.role === 'hopper') return null;
@@ -2779,8 +2788,6 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     // EV, B -theta) the RH worm must turn -20*theta about +EU. The wheels follow the shaft angle (no cam-B phase offset:
     // that offset is how the lobe is clocked on its shaft, the gear stays meshed with the worm).
     let MGB = m4.axisAngleAbout(EV, -sim.theta, pivB);
-    { const sx = (M, mm) => { if (!mm) return M; const o = M.slice(); for (let k = 0; k < 3; k++) o[12 + k] += mm * EX[k]; return o; };   // tapered nip: the drive wheels ride with their belt
-      const da = beltDx(0, CAD.cam.cu), db = beltDx(1, CAD.cam.cuB ?? CAD.cam.cu); MA = sx(MA, da); MB = sx(MB, db); MGB = sx(MGB, db); }
     // idler bearings: the outer race turns with the belt's inner face (no slip, belt travel S over the 5 mm race radius);
     // the balls orbit with the cage at r_outer_contact / (2 r_pitch) = 4.3 / 6 of the race speed; inner race sits on the axle
     const MR = [], MBl = [];
@@ -3021,7 +3028,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   function geoInfo() {
     const Lc = FFx.GEOM0.uTop + S.geom.top - S.geom.bot, loop = 2 * Lc + TAU * (5 + S.thick / 2);
     const g0 = (FFx.GEOM0 && CAD.frame.xb ? CAD.frame.xb : 22.91) - 2 * (5 + S.thick), gb = g0 + (S.geom.gapBot || 0), gt = g0 + (S.geom.gapTop || 0);
-    $('geoInfo').textContent = `idler centres ${fmt(Lc, 1)} mm apart · belt loop ${fmt(loop, 1)} mm (mid-foam) · ${fmt(S.geom.W, 1)} mm wide · nip gap ${fmt(gb, 2)} mm at the bottom idlers, ${fmt(gt, 2)} mm at the top` + (gt > gb + 0.05 ? ' (funnel: wider at the top)' : gb > gt + 0.05 ? ' (wider at the bottom)' : '') + (S.geom.bot || S.geom.top || S.geom.gapBot || S.geom.gapTop || S.geom.W !== 8 ? ' · changed from CAD' : ' · CAD layout') + '. Changing these restarts the run with a fresh belt.';
+    $('geoInfo').textContent = `idler centres ${fmt(Lc, 1)} mm apart · belt loop ${fmt(loop, 1)} mm (mid-foam) · ${fmt(S.geom.W, 1)} mm wide · nip gap ${fmt(gb, 2)} mm at the bottom idlers, ${fmt(g0, 2)} mm at the drive pulleys (fixed), ${fmt(gt, 2)} mm at the top idlers` + (() => { const dB = S.geom.gapBot || 0, dT = S.geom.gapTop || 0, tc = Math.min(1, Math.max(0, (CAD.cam.cu - S.geom.bot) / Lc)), lift = Math.max(0, -(0.5 * dB + 0.5 * (dT - dB) * tc)); return lift > 0.005 ? ` ⚠ the belts lift ${fmt(lift, 2)} mm off the drive pulleys (idlers moved in too far: no drive)` : ''; })() + (S.geom.bot || S.geom.top || S.geom.gapBot || S.geom.gapTop || S.geom.W !== 8 ? ' · changed from CAD' : ' · CAD layout') + '. Changing these restarts the run with a fresh belt.';
   }
   function applyGeom() {
     const hp = CAD.parts.find(p => p.id === 'user_hopper'); if (hp) CAD.spawn = spawnFrom(S.hopFollow ? FFx.xformShell(hp.vArr, CAD, simGeom(), true) : hp.vArr, hp.tArr);
