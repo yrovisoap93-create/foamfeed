@@ -1539,6 +1539,17 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     C.queue = 0; C.needs.length = 0;
     if (C.state === 'feeding' || C.state === 'release') { C.state = 'stopping'; C.tStop = now + C.stop_delay_ms * 1e-3; }
   }
+  /* Shadow check: how long a beam stays dark is the pill's length / its speed. Two pills overlapping in the beam (side by
+     side out of the two belt lanes, or nose to tail) make ONE long shadow and count as one. Each counting sensor learns
+     its usual single-pill shadow (median of the last 15 it accepted) and flags anything more than SHADOW_K x that as a
+     double. Only beams that count on clear know the shadow length; needs SHADOW_MIN learned pills before it can judge. */
+  const SHADOW_K = { gate: 1.45, exit: 2.0 }, SHADOW_MIN = 5;
+  function shadowLong(sn, now) {
+    if (sn.count_on !== 'clear') return null; const d = now - sn.tOn; if (!(d > 0)) return null;
+    const a = sn.shadows || (sn.shadows = []), med = a.length >= SHADOW_MIN ? pct(a, 0.5) : null, k = SHADOW_K[sn.zone || 'exit'] || 2;
+    if (med != null && d > med * k) return { d, med, k };
+    a.push(d); if (a.length > 15) a.shift(); return null;
+  }
   function pillEvent(sim, C, k) {
     const sn = C.sensors[k], now = sim.t; sn.count++; sn.times.push(now); if (sn.times.length > 2000) sn.times.shift();
     const F = C.mode === 'feed' ? C.cur : null, live = !!F && (C.state === 'feeding' || C.state === 'stopping' || C.state === 'release' || C.state === 'backup');
@@ -1547,11 +1558,20 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
       if (C.outN < C.exitN) { C.outN++; C.s3cur = C.s2q.length ? C.s2q.shift() : null; C.extraAtQ = C.extra; }   // one the exit sensor sent down; paired with its S2 record so its timing can be learned at S3 clear
       else if (C.held > 0) { C.held--; C.leaks++; const L = C.feeds[C.feeds.length - 1]; if (L) L.slipped = (L.slipped || 0) + 1;   // the extra got past the gate after all: it has left the machine
         if (sim.gate && C.mode === 'feed') lotReject(C, now, 'extra pill got past the closing gate (seen by S3) — the dose was exceeded', C.lastWin); }
+      else if (C.mode === 'feed' && !(F && F.byOut)) {   // S3 saw a pill that S2 never sent: two pills passed S2 as one shadow (or S2 missed it)
+        C.ghosts = (C.ghosts || 0) + 1; const L = C.feeds[C.feeds.length - 1]; if (L) L.over = (L.over || 0) + 1;
+        lotReject(C, now, 'S3 counted more pills than S2 — two pills passed S2 as one (or S2 missed one)', null, 'DOUBLE'); }
+      { const sh = C.mode === 'feed' ? shadowLong(sn, now) : null;
+        if (sh) { const L = C.feeds[C.feeds.length - 1]; if (L) L.over = (L.over || 0) + 1;
+          lotReject(C, now, `S3 shadow ${fmt1(sh.d * 1e3)} ms is over ${sh.k}× the usual ${fmt1(sh.med * 1e3)} ms — two pills overlapping in the beam`, null, 'DOUBLE'); } }
       if (F && F.byOut) { if (F.n < F.need) { F.n++; F.times.push(now); F.tLast = now;   // release / S3-counted feed: the Out sensor is the counter
           if (F.n >= F.need) { F.tDet = now; if (C.state === 'release') { C.state = 'idle'; F.tStop = now; C.tNext = now + C.gap_ms * 1e-3; C.closeAt = now + C.gate_close_ms * 1e-3; } else if (C.state === 'feeding') { C.state = 'stopping'; C.tStop = now + C.stop_delay_ms * 1e-3; } } }
         else F.over = (F.over || 0) + 1; }
     }
     if (k !== C.trigger) return;
+    { const sh = C.mode === 'feed' ? shadowLong(sn, now) : null;
+      if (sh) { const L = C.feeds[C.feeds.length - 1]; if (L) L.over = (L.over || 0) + 1;
+        lotReject(C, now, `S2 shadow ${fmt1(sh.d * 1e3)} ms is over ${sh.k}× the usual ${fmt1(sh.med * 1e3)} ms — two pills passed S2 as one`, null, 'DOUBLE'); } }
     const tPrev = C.tExit; C.tExit = now;
     if (C.mode === 'feed' && C.p1q.length) C.p1q.shift();   // ledger: the oldest staged pill has left past S2
     if (sim.gate && C.mode === 'feed') {
@@ -2969,7 +2989,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   function applyCtrl() {
     if (!sim) return; const c = ctS();
     if (!sim.ctrl) { sim.ctrl = FFx.newCtrl({ trigger: c.trigger, sensors: c.sensors.map(x => Object.assign({}, x)) }); }
-    const C = sim.ctrl, was = C.mode;
+    const C = sim.ctrl, was = C.mode; if (typeof calPut === 'function') calPut(C);
     for (const k of ['ramp_ms', 'stop_delay_ms', 'timeout_s', 'gap_ms', 'vib_with_motor', 'trigger', 'backup', 'backup_mm', 'backup_mm_s', 'backlash_deg', 'gate_close_ms', 'gate_wait_s', 'wait_gate', 'snap_on_double', 'release_wait_s', 'gate_open_on', 'probe_check', 'stack_tol_pct', 'min_gap_mm', 'gate_lead_ms', 'vib_s1', 'clear_max_s', 'clear_retries', 'safety_on', 'safety_auto', 'safety_push_mm', 'safety_margin_mm', 'safety_speed_mm_s']) if (c[k] !== undefined) C[k] = c[k];
     if (sim.safety) { const s = sim.safety; s.speed = Math.max(1, c.safety_speed_mm_s ?? 50) * 1e-3; const tp = S.pill && S.pill.safety_push_mm; s.auto = tp == null ? FFx.safetyAutoPush(sim, (c.safety_margin_mm ?? 1) * 1e-3) : null; s.push = s.auto ? s.auto.push : Math.max(0, tp) * 1e-3; s.max = (s.prof.w.length - 1) * s.prof.dy; }
     if (sim.gate) { const g = sim.gate, st = Math.min(c.gate_stroke_mm ?? 17, (g.link.wall || 99) - (g.base || 0)); g.strokeMM = st; g.travel = FFx.gateTravelFor(g, (g.base || 0) + st); sim.gate.speed = c.gate_speed; }
@@ -3548,7 +3568,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     if (k === BANK.cur || k < 0 || k >= BANK.n) return;
     dustLedgerTick();
     const old = BANK.units[BANK.cur], o0 = bankOff(BANK.cur), o1 = bankOff(k);
-    old.snap = snapPills(sim); old.pill = JSON.parse(JSON.stringify(S.pill)); old.count = S.count; old.soft = softGet();
+    old.snap = snapPills(sim); old.pill = JSON.parse(JSON.stringify(S.pill)); old.count = S.count; old.soft = softGet(); old.cal = calGet();
     old.wear = { p: sim.cells.perm.map(a => a.slice()), v: sim.cells.vis.map(a => a.slice()), wearT: sim.wearT };   // each dispenser keeps its own belts' wear
     const down = takeDownstream(sim, o0);
     BANK.cur = k; const u = BANK.units[k]; S.pill = JSON.parse(JSON.stringify(u.pill)); S.count = u.count; if (u.soft) softApply(u.soft); else u.soft = softGet();
@@ -3582,7 +3602,12 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     if (n === 1) { const q = BANK.q; BANK.q = []; for (const c of q) if (c.k === 0) feedReq(c.n); }   // one dispenser: bankStep no longer runs, so its calls go straight to it
     else BANK.q = BANK.q.filter(c => c.k < n);
     S.bank = bankSave(); bankUI(); fitAll(); }
-  function bankSave() { return { n: BANK.n, cols: BANK.cols, pitchX: BANK.pitchX, pitchY: BANK.pitchY, cur: BANK.cur, units: BANK.units.slice(0, 32).map((u, k) => ({ med: u.med, rx: u.rx || null, pill: k === BANK.cur ? S.pill : u.pill, count: k === BANK.cur ? S.count : u.count, dustL: u.dustL || null, snap: k === BANK.cur ? (sim ? snapPills(sim) : null) : u.snap, soft: k === BANK.cur ? softGet() : (u.soft || null), prof: u.prof || null })) }; }   // every dispenser ever set up (all 32), so shrinking the bank and growing it back loses nothing
+  // learned single-pill shadow lengths of the counting beams (the double check's calibration), kept per dispenser and only
+  // reused for the same pill
+  const pillKey = p => JSON.stringify(['shape', 'L', 'W', 'T', 'mat'].map(k => p && p[k]));
+  function calGet() { const C = sim && sim.ctrl; if (!C || !C.sensors) return null; return { pill: pillKey(S.pill), s: C.sensors.map(s => s.shadows ? s.shadows.slice() : null) }; }
+  function calPut(C) { const u = BANK.units[BANK.cur]; if (!C || !u || !u.cal || u.cal.pill !== pillKey(S.pill)) return; C.sensors.forEach((s, i) => { const a = u.cal.s[i]; if (a && !(s.shadows && s.shadows.length)) s.shadows = a.filter(x => x > 0 && x < 1).slice(-15); }); }
+  function bankSave() { return { n: BANK.n, cols: BANK.cols, pitchX: BANK.pitchX, pitchY: BANK.pitchY, cur: BANK.cur, units: BANK.units.slice(0, 32).map((u, k) => ({ med: u.med, rx: u.rx || null, pill: k === BANK.cur ? S.pill : u.pill, count: k === BANK.cur ? S.count : u.count, dustL: u.dustL || null, snap: k === BANK.cur ? (sim ? snapPills(sim) : null) : u.snap, soft: k === BANK.cur ? softGet() : (u.soft || null), prof: u.prof || null, cal: k === BANK.cur ? calGet() : (u.cal || null) })) }; }   // every dispenser ever set up (all 32), so shrinking the bank and growing it back loses nothing
   let settleJob = null;   // background settling of an idle dispenser's first load (settleStep)
   function bankLoad(b) { if (!b) return; BANK.q = []; settleJob = null; BANK.cols = b.cols || 8; BANK.pitchX = b.pitchX || 50; BANK.pitchY = b.pitchY || 110; BANK.units = (b.units || []).map((u, k) => Object.assign(newUnit(k), u)); BANK.n = Math.max(1, Math.min(32, b.n || BANK.units.length || 1)); while (BANK.units.length < BANK.n) BANK.units.push(newUnit(BANK.units.length));
     BANK.cur = Math.min(b.cur || 0, BANK.n - 1); const u = BANK.units[BANK.cur]; S.pill = JSON.parse(JSON.stringify(u.pill)); S.count = u.count; if (u.soft) { softApply(u.soft); if (window.FFLogic) setTimeout(() => FFLogic.load(JSON.parse(JSON.stringify(u.soft.logic || FFLogic.save()))), 0); } }
@@ -5025,9 +5050,15 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
     if (!div.pend.length || div.pend[0].t > sim.t) return;
     while (div.pend.length && div.pend[0].t <= sim.t) route(sim, div.pend.shift());
   }
+  /* S3 pills seen since the feed started, up to now. A pill reaching the diverter crossed S3 about TRANSIT (120 ms) ago, so any
+     pill close enough behind it to slip through while the diverter swings back (SERVO, 80 ms) has ALREADY crossed S3 and is
+     in this count: ALLOW needs exactly one (the diverter can't split two pills that close, so both go to the bin). */
+  function s3Since(C, t0) { const so = C.sensors && C.sensors.find(x => x.on && (x.zone || 'exit') === 'gate'); if (!so) return 0; let n = 0; for (const t of so.times) if (t >= t0) n++; return n; }
+  // pills the S2 / S3 shadow checks still need before they can judge (engine SHADOW_MIN = 5); learned shadows stay with the dispenser
+  function calLeft(C) { let m = 0; for (const s of C.sensors || []) if (s.on && s.count_on === 'clear' && ((s.zone || 'exit') === 'gate' || s === C.sensors[C.trigger])) m = Math.max(m, 5 - ((s.shadows || []).length)); return m; }
   function route(sim, a) {
     const d = dose, req = d && !d.done && d.req && d.req.k === a.k && !d.req.closed ? d.req : null, C = sim.ctrl;
-    let to = 'bin', why;
+    let to = 'bin', why, n3, cl;
     if (!machine.power) why = 'no power: diverter rests in REJECT';
     else if (!req) why = 'no open request for this dispenser';
     else if (req.allowedAt != null && sim.t < req.allowedAt + SERVO) { to = 'dish'; why = 'arrived while the diverter was still swinging back from ALLOW'; }
@@ -5037,6 +5068,8 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
       if (C && C.reject) why = 'machine flagged a double feed (lot reject)';
       else if (!F) why = 'machine has no feed record for this pill';
       else if (F.n !== 1 || F.over || F.slipped) why = `machine sensors counted ${F.n}${F.over ? ' + ' + F.over + ' over' : ''}${F.slipped ? ', a pill slipped past the gate' : ''}`;
+      else if ((cl = calLeft(C)) > 0) why = `calibration: the machine is still learning this cartridge's single-pill shadow (${cl} more pill${cl === 1 ? '' : 's'}) — it allows nothing until it can spot two pills overlapping in a beam`;
+      else if ((n3 = s3Since(C, F.t0)) !== 1) why = `S3 (last sensor before the diverter) counted ${n3} pills for this feed, S2 counted 1`;   // two independent counts must agree
       else { to = 'dish'; why = 'machine sensors: clean single'; req.allowedAt = sim.t; div.pos = 'allow'; div.until = sim.t + SERVO; }
     }
     const rec = { t: sim.t, id: a.id, med: a.med, pill: a.pill, to, why };
@@ -5386,7 +5419,7 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
   }
   function issue() {   // ask the machine for the next pill (or a retry of the same one)
     const d = dose, it = d.plan[d.idx], sim = FF.sim;
-    d.req = { k: it.k, sim0: sim, t0: sim.t, dish: [], bin: [], allowedAt: null, lastArr: -1, tries: (d.req && d.req.idx === d.idx ? d.req.tries : 0) + 1, idx: d.idx, simWait: 0, lastSim: sim, lastT: sim.t };
+    d.req = { k: it.k, sim0: sim, t0: sim.t, dish: [], bin: [], allowedAt: null, lastArr: -1, tries: (d.req && d.req.idx === d.idx ? d.req.tries : 0) + (d.req && d.req.idx === d.idx && d.req.bin.length && d.req.bin.every(b => /^calibration/.test(b.why)) && !(FF.sim.ctrl && FF.sim.ctrl.reject) ? 0 : 1), idx: d.idx, simWait: 0, lastSim: sim, lastT: sim.t };
     it.st = 'disp'; dish.pills = [];
     const pf = FF.unitProf[it.k]; mEvent('pill_requested', { pill: d.idx + 1, of: d.plan.length, med: it.med, dispenser: it.k + 1, rxNo: it.rxNo, attempt: d.req.tries, profile: pf ? pf.name : 'machine default' });
     if (FF.BANK.n > 1) FF.bankCall(it.k, 1); else FF.feedReq(1);
