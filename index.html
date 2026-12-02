@@ -723,7 +723,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   // an imported machine model is its own reference layout (its parts are already drawn for its belts): nothing is warped
   // until the belt layout is changed away from what the model measures
   function setGeom0(g) { Object.assign(GEOM0, GEOM_BUILTIN, g || {}); return GEOM0; }
-  function normGeom(g) { g = Object.assign({}, GEOM0, g || {}); g.W = Math.min(20, Math.max(4, +g.W)); g.uBot = +g.uBot; g.uTop = Math.max(g.uBot + 12, +g.uTop); return g; }
+  function normGeom(g) { g = Object.assign({}, GEOM0, g || {}); g.W = Math.min(20, Math.max(4, +g.W)); g.gapBot = Math.min(10, Math.max(-4, +g.gapBot || 0)); g.gapTop = Math.min(10, Math.max(-4, +g.gapTop || 0)); g.uBot = +g.uBot; g.uTop = Math.max(g.uBot + 12, +g.uTop); return g; }
   // everything in front of the back plate beyond the belt face moves out with the width (same map the renderer uses)
   const vShift = W => (GEOM0.W + 0.2) * (W / GEOM0.W - 1);
   function glassBoxes(g) {
@@ -927,7 +927,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     // belt frame starts at the bottom idler: the cam (fixed in the CAD) sits at cu - uBot along the run
     const tables = buildBeltTables(Object.assign({}, cad.cam, { cu: cad.cam.cu - geom.uBot }), Lc, Rb);
     const foam = foamFromPreset(opts.foam || 'PU open-cell', opts.shore);
-    const sim = { tex: opts.tex || null, P, cad, foam, t: 0, steps: 0, theta: 0, S: 0, tables, Lc, Rb, W, XB, O, EX, EU, EV, U0, geom, hopFollow: opts.hopperFollow !== false, wearT: 0, omegaCam: 0, thetaLoc: [0, 0] };
+    const sim = { tex: opts.tex || null, P, cad, foam, t: 0, steps: 0, theta: 0, S: 0, tables, Lc, Rb, W, XB, O, EX, EU, EV, U0, geom, dGB: geom.gapBot * 1e-3, dGT: geom.gapTop * 1e-3, dGmax: Math.max(0, geom.gapBot, geom.gapTop) * 0.5e-3, hopFollow: opts.hopperFollow !== false, wearT: 0, omegaCam: 0, thetaLoc: [0, 0] };
 
     const stat = [], shellStat = [];
     for (const p of cad.parts) if (p.role === 'hopper' || p.role === 'plate' || p.role === 'shell' || p.role === 'block') {   // outer shell: fixed, collides (pills bounce off it after the belts)
@@ -1007,7 +1007,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     sim.beltSpeed = () => P.rpm * TAU / 60 * P.driveRadius;
     sim.nipGap = function () {
       const tb = tables; let mxb = 0; for (let j = 0; j < tb.nth; j++) for (let i = 0; i < tb.nu; i++) mxb = Math.max(mxb, tb.Bp[j * tb.nu + i] - Rb);
-      return { rest: XB - 2 * (Rb + P.thickness), min: XB - 2 * (Rb + P.thickness + mxb * P.camBump), maxBump: mxb };
+      const g0 = XB - 2 * (Rb + P.thickness); return { rest: g0 + sim.dGB, restTop: g0 + sim.dGT, min: XB - 2 * (Rb + P.thickness + mxb * P.camBump) + Math.min(sim.dGB, sim.dGT), maxBump: mxb };
     };
     return sim;
   }
@@ -1130,12 +1130,17 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   function _sideHit(n) { for (let k = 0; k < n; k++) if (_ap[k * 12 + 11] !== 0) return true; return false; }
   const _APN = 6000, _ap = new Float64Array(_APN * 12), _apg = new Float64Array(_APN), _qb = [1, 0, 0, 0];
 
+  /* Tapered nip (Justin, 2026-12-02): the gap between the belts can change at the bottom idlers (dGB) and at the top idlers
+     (dGT) independently; each belt moves out by half of it, so the nip centre line stays put (sensors, gate, knobs). In
+     between the change is linear in u. Modelled as a shear of each belt's x (cos of a <=10° tilt: <1.5 % on contact depth). */
+  const beltXc = (sim, b, u) => { const t = sim.Lc > 0 ? Math.min(1, Math.max(0, u / sim.Lc)) : 0, d = sim.dGB + (sim.dGT - sim.dGB) * t; return b === 0 ? -0.5 * d : sim.XB + 0.5 * d; };
   function foamContact(sim, B, bi, sx, sy, sz, rs, belt, dt, si) {
     const P = sim.P, f = sim.foam, h = P.thickness, Rb = sim.Rb, Lc = sim.Lc;
-    const sgn = belt === 0 ? 1 : -1, xc = belt === 0 ? 0 : sim.XB;
+    const sgn = belt === 0 ? 1 : -1;
     const dx = sx - sim.O[0], dy = sy - sim.O[1], dz = sz - sim.O[2];
     const x = dx * sim.EX[0] + dy * sim.EX[1] + dz * sim.EX[2];
     const u = dx * sim.EU[0] + dy * sim.EU[1] + dz * sim.EU[2] - sim.U0;
+    const xc = beltXc(sim, belt, u);
     const v = dx * sim.EV[0] + dy * sim.EV[1] + dz * sim.EV[2];
     const xl = sgn * (x - xc), TX = sim.tex && sim.tex.active ? sim.tex : null, hmax = TX ? TX.hmax : 0;
     if (v < -rs || v > sim.W + rs || u < -(Rb + h + hmax + rs + 2e-3) || u > Lc + Rb + h + hmax + rs + 2e-3 || Math.abs(xl) > Rb + h + hmax + 2.5e-3 + rs) return false;
@@ -1782,7 +1787,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     const O = sim.O, EX = sim.EX, EU = sim.EU, EV = sim.EV, Rr = sim.Rb + sim.P.thickness, U0 = sim.U0, Ut = sim.U0 + sim.Lc;
     const dx = px - O[0], dy = py - O[1], dz = pz - O[2], x = dx * EX[0] + dy * EX[1] + dz * EX[2], u0 = dx * EU[0] + dy * EU[1] + dz * EU[2], v0 = dx * EV[0] + dy * EV[1] + dz * EV[2];
     for (let b = 0; b < 2; b++) {   // belt = stadium (idler circles radius Rb+foam joined by straights) x [0, W] in v
-      const xc = b === 0 ? 0 : sim.XB, a0 = x - xc; if (Math.abs(a0) > Rr) continue; const h = Math.sqrt(Rr * Rr - a0 * a0);
+      const xc = beltXc(sim, b, u0 - U0), a0 = x - xc; if (Math.abs(a0) > Rr) continue; const h = Math.sqrt(Rr * Rr - a0 * a0);
       // u(t) = u0 - t EU.z, v(t) = v0 - t EV.z (both fall with t)
       const tu1 = (u0 - (Ut + h)) / EU[2], tu2 = (u0 - (U0 - h)) / EU[2], tv1 = EV[2] > 0 ? (v0 - sim.W) / EV[2] : -1e9, tv2 = EV[2] > 0 ? v0 / EV[2] : 1e9;
       const t0 = Math.max(tu1, tv1, 0), t1 = Math.min(tu2, tv2); if (t0 > t1 || t0 >= best) continue;
@@ -1870,7 +1875,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     const Rr = sim.Rb + sim.P.thickness, Lc = sim.Lc, per = 2 * Lc + TAU * Rr, U0 = sim.U0, Ut = U0 + Lc; s = ((s % per) + per) % per; let a, u;
     if (s < Lc) { a = Rr; u = Ut - s; } else if (s < Lc + PI * Rr) { const ph = -(s - Lc) / Rr; a = Rr * Math.cos(ph); u = U0 + Rr * Math.sin(ph); }
     else if (s < 2 * Lc + PI * Rr) { a = -Rr; u = U0 + (s - Lc - PI * Rr); } else { const ph = PI - (s - 2 * Lc - PI * Rr) / Rr; a = Rr * Math.cos(ph); u = Ut + Rr * Math.sin(ph); }
-    const x = (b === 0 ? 0 : sim.XB) + (b === 0 ? 1 : -1) * a; for (let k = 0; k < 3; k++) out[k] = sim.O[k] + x * sim.EX[k] + u * sim.EU[k] + v * sim.EV[k]; return out;
+    const x = beltXc(sim, b, u - U0) + (b === 0 ? 1 : -1) * a; for (let k = 0; k < 3; k++) out[k] = sim.O[k] + x * sim.EX[k] + u * sim.EU[k] + v * sim.EV[k]; return out;
   }
   /* Servo-driven slide gate. The CAD linkage is a slider-crank in the y-z plane (all pivots on x axes): the MG90S
      horn (crank, r = |C-p2|) drives motion arm 2 (connecting rod, |p2-p1|) pinned through the gate's slot at p1; the
@@ -1944,7 +1949,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
      Bottom hole crosses the nip at the exit (u -4.6..1.7 for v 13.65..0), top hole above the top idler (u 33..39, entry).
      Frame-local mm (x across, u up the incline, v out of the plate), measured from the CAD hole walls (radius 1.00 mm). */
   const KNOB_HOLES = { bottom: [11.44, -9.02, 23.14], top: [11.50, 25.34, 30.33] }, KNOB_DIR = [0, 0.4191, -0.9080], KNOB_FACE_V = 12.5;
-  const KNOB_DEF = { top: true, bottom: true, rest_mm: -10.5, r_mm: 0.95, mu: 0.3 };
+  const KNOB_DEF = { top: true, bottom: true, rest_mm: -10.5, rest_top: -10.5, rest_bottom: -10.5, r_mm: 0.95, mu: 0.3 };
   // tip depth (mm past the cover's inner face, along the hole) that leaves `clear` mm between the tip and the back plate
   const knobInsFor = (clear, sh) => (KNOB_FACE_V + (sh || 0) - clear) / -KNOB_DIR[2];
   const knobClearAt = (ins, sh) => KNOB_FACE_V + (sh || 0) + ins * KNOB_DIR[2];   // tip-to-back-plate gap at a depth
@@ -1956,14 +1961,16 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   }
   function knobsUpdate(sim) {
     const K = sim.knobs; if (!K) return; const c = sim.knobCfg, sf = sim.safety, sh = vShift(sim.W * 1e3);   // the cover (and its holes) moves with the belt width
-    const travel = sf ? sf.off * 1e3 : 0, throwMM = sf ? sf.push * 1e3 : 0, plate = knobInsFor(0.3, sh);
-    const want = c.rest_mm + travel, ins = Math.max(-30, Math.min(plate, want)), full = c.rest_mm + throwMM;
-    sim.knobState = { ins, travel, throwMM, rest: c.rest_mm, full: Math.min(plate, full), clearNow: knobClearAt(ins, sh), clearFull: knobClearAt(Math.min(plate, full), sh),
-      bottomed: full > plate, plateDepth: plate };
-    for (const k of K) { const p0 = [k.p0[0], k.p0[1], k.p0[2] + sh], sF = (KNOB_FACE_V - k.p0[2]) / KNOB_DIR[2], s1 = sF + ins, s0 = s1 - 20;   // rod: tip at s1, 20 mm of it back up the hole
+    const travel = sf ? sf.off * 1e3 : 0, throwMM = sf ? sf.push * 1e3 : 0, plate = knobInsFor(0.3, sh), rods = {};
+    for (const k of K) {   // each rod has its own length (rest_top / rest_bottom); both ride the same actuator
+      const rest = c['rest_' + k.name] ?? c.rest_mm, ins = Math.max(-30, Math.min(plate, rest + travel)), full = rest + throwMM;
+      rods[k.name] = { rest, ins, full: Math.min(plate, full), clearNow: knobClearAt(ins, sh), clearFull: knobClearAt(Math.min(plate, full), sh), bottomed: full > plate };
+      const p0 = [k.p0[0], k.p0[1], k.p0[2] + sh], sF = (KNOB_FACE_V - k.p0[2]) / KNOB_DIR[2], s1 = sF + ins, s0 = s1 - 20;   // rod: tip at s1, 20 mm of it back up the hole
       const w = s => [0, 1, 2].map(j => sim.O[j] + (p0[0] + s * KNOB_DIR[0]) * 1e-3 * sim.EX[j] + (p0[1] + s * KNOB_DIR[1]) * 1e-3 * sim.EU[j] + (p0[2] + s * KNOB_DIR[2]) * 1e-3 * sim.EV[j]);
       const tip = w(s1 - k.r * 1e3), back = w(s0); k.a = back; k.b = tip; k.ins = ins;
       k._hl = 0.5 * Math.hypot(tip[0] - back[0], tip[1] - back[1], tip[2] - back[2]); k._m = [0, 1, 2].map(j => 0.5 * (tip[j] + back[j])); }
+    const r0 = rods.bottom || rods.top;
+    sim.knobState = { travel, throwMM, plateDepth: plate, rods, ins: r0.ins, full: r0.full, clearFull: r0.clearFull, bottomed: Object.values(rods).some(r => r.bottomed) };
   }
   function singContact(sim, B, i, k, X, Y, Z, rs, dt, KK) {
     const K = KK || sim.sing, a = K.a, b = K.b, abx = b[0] - a[0], aby = b[1] - a[1], abz = b[2] - a[2], L2 = abx * abx + aby * aby + abz * abz;
@@ -2285,8 +2292,8 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
         const hR = sim.P.thickness + (sim.tex && sim.tex.active ? sim.tex.hmax : 0) + sim.Rb, ddx = X - sim.O[0], ddy = Y - sim.O[1], ddz = Z - sim.O[2];
         const fu = ddx * sim.EU[0] + ddy * sim.EU[1] + ddz * sim.EU[2] - sim.U0, fv = ddx * sim.EV[0] + ddy * sim.EV[1] + ddz * sim.EV[2], fx = ddx * sim.EX[0] + ddy * sim.EX[1] + ddz * sim.EX[2];
         if (!(fv < -rs || fv > sim.W + rs || fu < -(hR + rs + 2e-3) || fu > sim.Lc + hR + rs + 2e-3)) {
-          if (!(Math.abs(fx) > hR + 2.5e-3 + rs)) foamContact(sim, B, i, X, Y, Z, rs, 0, dt, _si[k]);
-          if (!(Math.abs(fx - sim.XB) > hR + 2.5e-3 + rs)) foamContact(sim, B, i, X, Y, Z, rs, 1, dt, _si[k]); } }
+          if (!(Math.abs(fx) > hR + 2.5e-3 + rs + sim.dGmax)) foamContact(sim, B, i, X, Y, Z, rs, 0, dt, _si[k]);
+          if (!(Math.abs(fx - sim.XB) > hR + 2.5e-3 + rs + sim.dGmax)) foamContact(sim, B, i, X, Y, Z, rs, 1, dt, _si[k]); } }
     }
     const rotv = [0, 0, 0], wb = [0, 0, 0], tb = [0, 0, 0];
     for (let i = 0; i < n; i++) {
@@ -2467,7 +2474,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     const best = (finals.length ? finals : ranking)[0], baseC = cands[0];
     return { stopped: stop, plan: P, space: space.map(s => s.key), seeds, elapsed_s: (Date.now() - t0) / 1000, jobs: jobsDone.n, best: best ? view(best) : null, base: baseC.trials.length ? view(baseC) : null, ranking: ranking.slice(0, 20).map(view) };
   }
-  return { KNOB_HOLES, KNOB_DIR, KNOB_FACE_V, knobInsFor, knobClearAt, createSim, gelTackFactor, tuneSearch, TUNE_SPACE, TUNE_PRESETS, wilsonUB, tuneTrial, tuneScore, tuneSum, specDecode, TUNE_W, gateStroke, safetyAutoPush, safetyWidth, gateBlockTimeOpen, exitPlan, exitModel, pctl: (a, p) => pct(a, p), gateTravelFor, rayTri, dustUpdate, dustLand, dustRayY, dustGateDown, dustMovers, beltPoint, newCtrl, newSensor, sensorGeom, triGrid, autoGap, singFrame, dustCover, dustAgg, feedStats, PILL_MATS, DUST_KAPPA, throatMesh, normThroat, THROAT0, frontProfile, uMap, setGeom0, glassMesh, glassBoxes, xformShell, shellMap, shellPart, cutBeltSlot, normGeom, GEOM0, vShift, CSET_T, GLASS, texH, makePillType, foamStress, foamFromPreset, FOAMS, shore00ToE, EToShore00, DEFAULTS, normSpec, buildBeltTables, depthFn, rng, closestPtTri };
+  return { beltXc, KNOB_HOLES, KNOB_DIR, KNOB_FACE_V, knobInsFor, knobClearAt, createSim, gelTackFactor, tuneSearch, TUNE_SPACE, TUNE_PRESETS, wilsonUB, tuneTrial, tuneScore, tuneSum, specDecode, TUNE_W, gateStroke, safetyAutoPush, safetyWidth, gateBlockTimeOpen, exitPlan, exitModel, pctl: (a, p) => pct(a, p), gateTravelFor, rayTri, dustUpdate, dustLand, dustRayY, dustGateDown, dustMovers, beltPoint, newCtrl, newSensor, sensorGeom, triGrid, autoGap, singFrame, dustCover, dustAgg, feedStats, PILL_MATS, DUST_KAPPA, throatMesh, normThroat, THROAT0, frontProfile, uMap, setGeom0, glassMesh, glassBoxes, xformShell, shellMap, shellPart, cutBeltSlot, normGeom, GEOM0, vShift, CSET_T, GLASS, texH, makePillType, foamStress, foamFromPreset, FOAMS, shore00ToE, EToShore00, DEFAULTS, normSpec, buildBeltTables, depthFn, rng, closestPtTri };
 });
 </script>
 <script>/* FoamFeed app: WebGL2 renderer + UI around engine.js (FF) */
@@ -2485,11 +2492,11 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     foamName: 'Silicone sponge', shore: 40, thick: 4.5, rpm: 12, g: 9.81, speed: 1, dtMode: 1e-4,
     pill: { shape: 'tablet', W: 8, L: 8, T: 3.5, edge: 0.8, density: 1300, muFoam: 0.6, muHard: 0.35, rest: 0.35 },
     count: 10, paused: false, sectionOn: false, sectionX: 22.5, hopperAlpha: 0.22, shellAlpha: 0.12, showHeat: true, camPhase: 0, camBump: 1, vib: { on: true, freq: 40, accel_g: 0.5, axis: 'plate' },
-    geom: { bot: 0, top: 0, W: 8 }, hopFollow: true, wearX: 1, throat: { on: false, width: 39, sideDeg: 0, depth: 9, frontDeg: 41 }, crushN: null, loadCol: false, dustShow: true, dustTack: true, dustStatic: 1, sing: { on: false, axis: 'v', u_mm: 11, x_mm: 0, v_mm: 0, len_mm: 3, r_mm: 1.5, mu: 0.3 }, knobs: { top: false, bottom: false, rest_mm: -10.5, r_mm: 0.95, mu: 0.3 }, ctrl: null,   // belt layout: idler offsets from the CAD (mm), belt width (mm); foam-wear time-lapse
+    geom: { bot: 0, top: 0, W: 8, gapBot: 0, gapTop: 0 }, hopFollow: true, wearX: 1, throat: { on: false, width: 39, sideDeg: 0, depth: 9, frontDeg: 41 }, crushN: null, loadCol: false, dustShow: true, dustTack: true, dustStatic: 1, sing: { on: false, axis: 'v', u_mm: 11, x_mm: 0, v_mm: 0, len_mm: 3, r_mm: 1.5, mu: 0.3 }, knobs: { top: false, bottom: false, rest_mm: -10.5, rest_top: -10.5, rest_bottom: -10.5, r_mm: 0.95, mu: 0.3 }, ctrl: null,   // belt layout: idler offsets from the CAD (mm), belt width (mm); foam-wear time-lapse
   };
   let sim = null, pending = null;
 
-  function simGeom() { return { uBot: S.geom.bot, uTop: FFx.GEOM0.uTop + S.geom.top, W: S.geom.W }; }
+  function simGeom() { return { uBot: S.geom.bot, uTop: FFx.GEOM0.uTop + S.geom.top, W: S.geom.W, gapBot: S.geom.gapBot || 0, gapTop: S.geom.gapTop || 0 }; }
   function newSim() {
     try { dustLedgerTick(); } catch (e) {}   // before startup the bank does not exist yet
     if (typeof TEX !== 'undefined') TEX.W = S.geom.W * 1e-3;
@@ -2601,19 +2608,22 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     }
     return (p._info = info);
   }
-  const geomKey = () => [S.geom.bot, S.geom.top, S.geom.W, S.hopFollow, JSON.stringify(S.throat), S.thick, S.geom.top > 0 ? S.thick + '|' + texHmm() : ''].join('|');
+  const geomKey = () => [S.geom.bot, S.geom.top, S.geom.W, S.geom.gapBot || 0, S.geom.gapTop || 0, S.hopFollow, JSON.stringify(S.throat), S.thick, S.geom.top > 0 ? S.thick + '|' + texHmm() : ''].join('|');
   function texHmm() { try { return TEX.active ? TEX.hmax * 1e3 : 0; } catch (e) { return 0; } }
+  // tapered nip: x shift (mm) of belt b at frame-local u (mm, from the CAD bottom idler); each belt takes half the gap change
+  function beltDx(b, u) { const g = S.geom, uB = g.bot, uT = FFx.GEOM0.uTop + g.top, t = Math.min(1, Math.max(0, (u - uB) / Math.max(1e-6, uT - uB))), d = (g.gapBot || 0) + ((g.gapTop || 0) - (g.gapBot || 0)) * t; return (b === 0 ? -0.5 : 0.5) * d; }
+  const idlerDx = k => { const I = IDLERS[k]; return beltDx(I[3], I[2] === 'bot' ? S.geom.bot : FFx.GEOM0.uTop + S.geom.top); };
   function xformVerts(p, v0) {
-    const g = S.geom, info = partInfo(p, v0); if (!g.bot && !g.top && Math.abs(g.W - FFx.GEOM0.W) < 1e-6) return v0;
+    const g = S.geom, info = partInfo(p, v0); if (!g.bot && !g.top && !g.gapBot && !g.gapTop && Math.abs(g.W - FFx.GEOM0.W) < 1e-6) return v0;
     if (p.role === 'plate' || p.role === 'hopper') return null;
     if (p.role === 'gate' || p.role === 'servo' || p.role === 'link' || p.role === 'safety') return v0;   // gate train is fixed to the shell
     // rigid hardware (idler stacks, axles, washers, screws, caps) moves with the zone it sits in; the drive train stays put
-    const rigid = p.role === 'static' && !p.rot, du = rigid ? FFx.uMap(info.cu, g.bot, g.top) - info.cu : 0;
+    const rigid = p.role === 'static' && !p.rot, du = rigid ? FFx.uMap(info.cu, g.bot, g.top) - info.cu : 0, dx = rigid && info.idler >= 0 ? idlerDx(info.idler) : 0;   // idler stacks move out with their belt (tapered nip)
     const v = new Float32Array(v0.length), sc = g.W / FFx.GEOM0.W, sh = FFx.vShift(g.W), vB = FFx.GEOM0.W + 0.2;
     for (let i = 0; i < v0.length; i += 3) {
       const l = toLoc(v0[i], v0[i + 1], v0[i + 2]); let w = l[2];
       if (w > 0) w = w <= vB ? w * sc : w + sh;
-      const W_ = wpt(l[0], l[1] + du, w); v[i] = W_[0]; v[i + 1] = W_[1]; v[i + 2] = W_[2];
+      const W_ = wpt(l[0] + dx, l[1] + du, w); v[i] = W_[0]; v[i + 1] = W_[1]; v[i + 2] = W_[2];
     }
     return v;
   }
@@ -2690,7 +2700,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
       const back = (u, arr) => { const fi = Math.min(Math.max(u, 0), Lc) / 0.25, i0 = Math.min(Math.floor(fi), tb.nu - 2), ff = fi - i0;
         const a = arr[j0 * tb.nu + i0] * (1 - ff) + arr[j0 * tb.nu + i0 + 1] * ff, c = arr[j1 * tb.nu + i0] * (1 - ff) + arr[j1 * tb.nu + i0 + 1] * ff; return (Rb + ((a * (1 - fr) + c * fr) * 1e3 - Rb) * P.camBump); };
       const S0 = sim.S * 1e3;
-      const put = (arr, o, xl, u, v) => { const x = xc + sgn * xl; u += U0; arr[o] = OM[0] + x * EX[0] + u * EU[0] + v * EV[0]; arr[o + 1] = OM[1] + x * EX[1] + u * EU[1] + v * EV[1]; arr[o + 2] = OM[2] + x * EX[2] + u * EU[2] + v * EV[2]; };
+      const put = (arr, o, xl, u, v) => { const x = FFx.beltXc(sim, b, u * 1e-3) * 1e3 + sgn * xl; u += U0; arr[o] = OM[0] + x * EX[0] + u * EU[0] + v * EV[0]; arr[o + 1] = OM[1] + x * EX[1] + u * EU[1] + v * EV[1]; arr[o + 2] = OM[2] + x * EX[2] + u * EU[2] + v * EV[2]; };
       for (let i = 0; i < NS; i++) {
         const sg = (i + 0.5) / NS * per; let xl, u, nxl, nu, R;
         if (sg < Lc) { u = Lc - sg; R = back(u, tb.Bp) + h; xl = R; nxl = 1; nu = 0; }
@@ -2763,17 +2773,19 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     gl.uniformMatrix4fv(U.uVP, false, VP); gl.uniform3fv(U.uCam, [eye[0] - bo[0], eye[1] - bo[1], eye[2] - bo[2]]); gl.uniform4f(U.uClip, 1, 0, 0, S.sectionX); gl.uniform1i(U.uClipOn, S.sectionOn ? 1 : 0);
     gl.disable(gl.BLEND); const I = m4.ident();
     const thA = sim.thetaLoc[0], thB = sim.thetaLoc[1];
-    const MA = m4.axisAngleAbout(EV, thA, pivA), MB = m4.axisAngleAbout(EV, -thB, pivB), MW = m4.axisAngleAbout(EU, -sim.theta * sim.P.wormRatio, wormP);
+    let MA = m4.axisAngleAbout(EV, thA, pivA), MB = m4.axisAngleAbout(EV, -thB, pivB); const MW = m4.axisAngleAbout(EU, -sim.theta * sim.P.wormRatio, wormP);
     // Drive train (measured from the CAD): right-hand single-start worm (lead 1.57 mm = module 0.5) meshing two 20-tooth
     // wheels on the cam shafts. One wheel turn = 20 worm turns; for the wheels to turn as the shafts do (A +theta about
     // EV, B -theta) the RH worm must turn -20*theta about +EU. The wheels follow the shaft angle (no cam-B phase offset:
     // that offset is how the lobe is clocked on its shaft, the gear stays meshed with the worm).
-    const MGB = m4.axisAngleAbout(EV, -sim.theta, pivB);
+    let MGB = m4.axisAngleAbout(EV, -sim.theta, pivB);
+    { const sx = (M, mm) => { if (!mm) return M; const o = M.slice(); for (let k = 0; k < 3; k++) o[12 + k] += mm * EX[k]; return o; };   // tapered nip: the drive wheels ride with their belt
+      const da = beltDx(0, CAD.cam.cu), db = beltDx(1, CAD.cam.cuB ?? CAD.cam.cu); MA = sx(MA, da); MB = sx(MB, db); MGB = sx(MGB, db); }
     // idler bearings: the outer race turns with the belt's inner face (no slip, belt travel S over the 5 mm race radius);
     // the balls orbit with the cage at r_outer_contact / (2 r_pitch) = 4.3 / 6 of the race speed; inner race sits on the axle
     const MR = [], MBl = [];
     const gB = sim.geom.uBot - FFx.GEOM0.uBot, gT = sim.geom.uTop - FFx.GEOM0.uTop;
-    for (let k = 0; k < 4; k++) { const Id = IDLERS[k], c = wpt(Id[0], Id[1] + (Id[2] === 'bot' ? gB : gT), 0), a = (Id[3] === 0 ? -1 : 1) * sim.S * 1e3 / 5;
+    for (let k = 0; k < 4; k++) { const Id = IDLERS[k], c = wpt(Id[0] + idlerDx(k), Id[1] + (Id[2] === 'bot' ? gB : gT), 0), a = (Id[3] === 0 ? -1 : 1) * sim.S * 1e3 / 5;
       MR.push(m4.axisAngleAbout(EV, a, c)); MBl.push(m4.axisAngleAbout(EV, a * 4.3 / 6, c)); }
     // gate train: crank about the servo shaft (x axis), gate + its pin slide along y, rod = rotate about the gate pin + slide
     let MCr = I, MGt = I, MRd = I;
@@ -2990,7 +3002,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   function syncUI() {
     singUI(); if (typeof bankUI === 'function' && $('bkTbl')) bankUI();
     if (S.vib) { $('vibF').value = S.vib.freq; $('vibFV').textContent = S.vib.freq; $('vibA').value = S.vib.accel_g; $('vibAV').textContent = S.vib.accel_g; $('vibDir').value = S.vib.axis; }
-    S.geom = Object.assign({ bot: 0, top: 0, W: 8 }, S.geom || {}); for (const [id, k] of [['geoBot', 'bot'], ['geoTop', 'top'], ['geoW', 'W']]) { $(id).value = S.geom[k]; $(id + 'V').textContent = S.geom[k]; } $('wearX').value = String(S.wearX || 1); $('hopFollow').checked = S.hopFollow !== false; syncCtrlUI(); $('shellA').value = S.shellAlpha ?? 0.12; $('hopA').value = S.hopperAlpha; if (sim) $('crushN').value = S.crushN > 0 ? S.crushN : defaultCrush(sim.pillType.spec); $('loadCol').checked = !!S.loadCol; S.throat = Object.assign({ on: false, width: 39, sideDeg: 0, depth: 9, frontDeg: 41 }, S.throat || {}); $('thOn').checked = !!S.throat.on; for (const [id, k] of [['thW', 'width'], ['thSide', 'sideDeg'], ['thDepth', 'depth'], ['thFront', 'frontDeg']]) { $(id).value = S.throat[k]; $(id + 'V').textContent = S.throat[k]; } if (typeof thInfo === 'function') thInfo(); if (typeof geoInfo === 'function') geoInfo();
+    S.geom = Object.assign({ bot: 0, top: 0, W: 8, gapBot: 0, gapTop: 0 }, S.geom || {}); for (const [id, k] of [['geoBot', 'bot'], ['geoTop', 'top'], ['geoW', 'W'], ['geoGB', 'gapBot'], ['geoGT', 'gapTop']]) { if (!$(id)) continue; $(id).value = S.geom[k]; $(id + 'V').textContent = S.geom[k]; } $('wearX').value = String(S.wearX || 1); $('hopFollow').checked = S.hopFollow !== false; syncCtrlUI(); $('shellA').value = S.shellAlpha ?? 0.12; $('hopA').value = S.hopperAlpha; if (sim) $('crushN').value = S.crushN > 0 ? S.crushN : defaultCrush(sim.pillType.spec); $('loadCol').checked = !!S.loadCol; S.throat = Object.assign({ on: false, width: 39, sideDeg: 0, depth: 9, frontDeg: 41 }, S.throat || {}); $('thOn').checked = !!S.throat.on; for (const [id, k] of [['thW', 'width'], ['thSide', 'sideDeg'], ['thDepth', 'depth'], ['thFront', 'frontDeg']]) { $(id).value = S.throat[k]; $(id + 'V').textContent = S.throat[k]; } if (typeof thInfo === 'function') thInfo(); if (typeof geoInfo === 'function') geoInfo();
     $('foamType').value = S.foamName; $('shore').value = S.shore; $('thick').value = S.thick; $('rpm').value = S.rpm; $('grav').value = S.g; $('speed').value = S.speed;
     $('shape').value = S.pill.shape; $('pW').value = S.pill.W; $('pL').value = S.pill.L; $('pT').value = S.pill.T; $('pEdge').value = S.pill.edge; $('pDen').value = S.pill.density; $('pMuF').value = S.pill.muFoam; $('pMuH').value = S.pill.muHard; $('pRest').value = S.pill.rest; { const M = FFx.PILL_MATS[S.pill.mat || 'pressed']; $('pMat').value = S.pill.mat || 'pressed'; $('pFri').value = (S.pill.fri != null ? S.pill.fri : M.fri) * 100; $('pTack').value = S.pill.tack != null ? S.pill.tack : M.tack; } $('count').value = S.count;
     $('camPhase').value = S.camPhase; $('camBump').checked = S.camBump !== 0;
@@ -3008,7 +3020,8 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   $('thick').addEventListener('change', () => { if (S.geom.top > 0 && S.hopFollow) applyGeom(); });
   function geoInfo() {
     const Lc = FFx.GEOM0.uTop + S.geom.top - S.geom.bot, loop = 2 * Lc + TAU * (5 + S.thick / 2);
-    $('geoInfo').textContent = `idler centres ${fmt(Lc, 1)} mm apart · belt loop ${fmt(loop, 1)} mm (mid-foam) · ${fmt(S.geom.W, 1)} mm wide` + (S.geom.bot || S.geom.top || S.geom.W !== 8 ? ' · changed from CAD' : ' · CAD layout') + '. Changing these restarts the run with a fresh belt.';
+    const g0 = (FFx.GEOM0 && CAD.frame.xb ? CAD.frame.xb : 22.91) - 2 * (5 + S.thick), gb = g0 + (S.geom.gapBot || 0), gt = g0 + (S.geom.gapTop || 0);
+    $('geoInfo').textContent = `idler centres ${fmt(Lc, 1)} mm apart · belt loop ${fmt(loop, 1)} mm (mid-foam) · ${fmt(S.geom.W, 1)} mm wide · nip gap ${fmt(gb, 2)} mm at the bottom idlers, ${fmt(gt, 2)} mm at the top` + (gt > gb + 0.05 ? ' (funnel: wider at the top)' : gb > gt + 0.05 ? ' (wider at the bottom)' : '') + (S.geom.bot || S.geom.top || S.geom.gapBot || S.geom.gapTop || S.geom.W !== 8 ? ' · changed from CAD' : ' · CAD layout') + '. Changing these restarts the run with a fresh belt.';
   }
   function applyGeom() {
     const hp = CAD.parts.find(p => p.id === 'user_hopper'); if (hp) CAD.spawn = spawnFrom(S.hopFollow ? FFx.xformShell(hp.vArr, CAD, simGeom(), true) : hp.vArr, hp.tArr);
@@ -3024,11 +3037,12 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     $(id).addEventListener('change', () => { S.throat[k] = +$(id).value; if (!S.throat.on) { S.throat.on = true; $('thOn').checked = true; } thInfo(); applyGeom(); });
   }
   $('thReset').onclick = () => { S.throat = { on: false, width: 39, sideDeg: 0, depth: 9, frontDeg: 41 }; syncUI(); applyGeom(); };
-  for (const [id, k] of [['geoBot', 'bot'], ['geoTop', 'top'], ['geoW', 'W']]) {
+  $('geoW').closest('.row').insertAdjacentHTML('afterend', '<div class="row"><label for="geoGB" title="Opens (+) or closes (−) the gap between the two belts at the BOTTOM idlers (the exit). Each belt moves out half of it; the nip centre line, sensors and gate stay put. Bottom and top are independent, so the channel can taper like a funnel.">Nip gap change, bottom</label><input type="range" id="geoGB" min="-4" max="10" step="0.1" value="0"><span class="v"><span id="geoGBV">0</span> mm</span></div><div class="row"><label for="geoGT" title="Opens (+) or closes (−) the gap between the two belts at the TOP idlers (the entry). Each belt moves out half of it.">Nip gap change, top</label><input type="range" id="geoGT" min="-4" max="10" step="0.1" value="0"><span class="v"><span id="geoGTV">0</span> mm</span></div>');
+  for (const [id, k] of [['geoBot', 'bot'], ['geoTop', 'top'], ['geoW', 'W'], ['geoGB', 'gapBot'], ['geoGT', 'gapTop']]) {
     $(id).addEventListener('input', () => { S.geom[k] = +$(id).value; $(id + 'V').textContent = $(id).value; geoInfo(); });
     $(id).addEventListener('change', () => { S.geom[k] = +$(id).value; applyGeom(); });
   }
-  $('geoReset').onclick = () => { S.geom = { bot: 0, top: 0, W: 8 }; syncUI(); applyGeom(); };
+  $('geoReset').onclick = () => { S.geom = { bot: 0, top: 0, W: 8, gapBot: 0, gapTop: 0 }; syncUI(); applyGeom(); };
 
   /* ---- sensors + feed control (engine: newCtrl / ctrlStep) */
   function CT_DEF() { return { mode: 'feed', ramp_ms: 20, stop_delay_ms: 0, timeout_s: 15, gap_ms: 300, vib_with_motor: true, trigger: 1, backup: false, backup_mm: 2, backup_mm_s: 5, backlash_deg: 0.5, gate_close_ms: 10, gate_wait_s: 3, wait_gate: true, snap_on_double: true, release_wait_s: 0.5, gate_open_on: 'jit', probe_check: false, stack_tol_pct: 30, min_gap_mm: 0, gate_lead_ms: 30, vib_s1: true, clear_max_s: 5, clear_retries: 10, cal_pills: 3, gate_stroke_mm: 17, gate_speed: 0.10, safety_on: true, safety_auto: true, safety_push_mm: 6, safety_margin_mm: 1, safety_speed_mm_s: 50, n: 1, sel: 1,
@@ -3615,7 +3629,8 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
 <small>Two Ø2 mm pushrods through the holes in the front cover, on the nip centre line: the bottom one at the exit, the top one above the top roller. The safety-gate actuator throws them too, the same distance, so how deep they go is set per pill by the safety-gate throw (Per pill tab). Here: the rods themselves.</small>
 <div class="row"><label for="knTop" title="pushrod through the upper hole (entry, above the top roller)">Top knob</label><input type="checkbox" id="knTop" style="justify-self:start"></div>
 <div class="row"><label for="knBot" title="pushrod through the lower hole (at the exit, by the bottom roller)">Bottom knob</label><input type="checkbox" id="knBot" style="justify-self:start"></div>
-<div class="row"><label for="knRod" title="Pushrod length, given as where its tip sits with the actuator at rest: mm past the inside face of the front cover (negative = tucked back inside the hole). A longer rod = higher number. Depth when thrown = this + the safety-gate throw.">Pushrod length (tip at rest)</label><input type="range" id="knRod" min="-30" max="8" step="0.1" value="-10.5"><span class="v"><span id="knRodV">-10.5</span> mm</span></div>
+<div class="row"><label for="knRodT" title="TOP pushrod length, given as where its tip sits with the actuator at rest: mm past the inside face of the front cover (negative = tucked back inside the hole). A longer rod = higher number. Depth when thrown = this + the safety-gate throw.">Top rod length (tip at rest)</label><input type="range" id="knRodT" min="-30" max="8" step="0.1" value="-10.5"><span class="v"><span id="knRodTV">-10.5</span> mm</span></div>
+<div class="row"><label for="knRodB" title="BOTTOM pushrod length, given as where its tip sits with the actuator at rest: mm past the inside face of the front cover (negative = tucked back inside the hole). Depth when thrown = this + the safety-gate throw.">Bottom rod length (tip at rest)</label><input type="range" id="knRodB" min="-30" max="8" step="0.1" value="-10.5"><span class="v"><span id="knRodBV">-10.5</span> mm</span></div>
 <div class="row"><label for="knMu" title="pill-rod friction (polished steel / acetal ~0.2, PLA ~0.35)">Friction</label><input type="range" id="knMu" min="0" max="1" step="0.02" value="0.3"><span class="v"><span id="knMuV">0.3</span></span></div>
 <div class="kv"><b>Knobs</b><span id="r_knob">—</span></div>`);
   // software side: shown with the safety gate's throw (what actually sets the knobs' depth for this pill)
@@ -3624,23 +3639,24 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   function applyKnobs() { if (!sim) return; const K = S.knobs || {}; sim.setKnobs(K.top || K.bottom ? K : null); knobIns = null; }
   function knobMeshes() {   // the rods move with the safety gate: rebuild their meshes when they have moved
     const K = sim && sim.knobs; if (!K) { if (knobGL.length) { knobGL.forEach(freeMesh); knobGL = []; } return knobGL; }
-    if (knobIns == null || Math.abs(K[0].ins - knobIns) > 0.02 || knobGL.length !== K.length) { knobGL.forEach(freeMesh); knobGL = K.map(k => capsuleMesh(k.a.map(x => x * 1e3), k.b.map(x => x * 1e3), k.r * 1e3)); knobIns = K[0].ins; }
+    const sig = K.reduce((a, k) => a + k.ins * (k.name === 'top' ? 1 : 1000), 0); if (knobIns == null || Math.abs(sig - knobIns) > 0.02 || knobGL.length !== K.length) { knobGL.forEach(freeMesh); knobGL = K.map(k => capsuleMesh(k.a.map(x => x * 1e3), k.b.map(x => x * 1e3), k.r * 1e3)); knobIns = sig; }
     return knobGL;
   }
   $('knTop').onchange = () => { S.knobs.top = $('knTop').checked; applyKnobs(); };
   $('knBot').onchange = () => { S.knobs.bottom = $('knBot').checked; applyKnobs(); };
-  for (const [id, k] of [['knRod', 'rest_mm'], ['knMu', 'mu']]) hook(id, v => { S.knobs[k] = +v; applyKnobs(); });
+  for (const [id, k] of [['knRodT', 'rest_top'], ['knRodB', 'rest_bottom'], ['knMu', 'mu']]) hook(id, v => { S.knobs[k] = +v; applyKnobs(); });
   function knobUI() { const K = S.knobs || (S.knobs = { top: false, bottom: false, rest_mm: -10.5, r_mm: 0.95, mu: 0.3 });
-    if (K.rest_mm == null) K.rest_mm = -10.5; delete K.link;
+    if (K.rest_mm == null) K.rest_mm = -10.5; if (K.rest_top == null) K.rest_top = K.rest_mm; if (K.rest_bottom == null) K.rest_bottom = K.rest_mm; delete K.link;
     $('knTop').checked = !!K.top; $('knBot').checked = !!K.bottom;
-    for (const [id, v] of [['knRod', K.rest_mm], ['knMu', K.mu ?? 0.3]]) { $(id).value = v; $(id + 'V').textContent = v; } }
+    for (const [id, v] of [['knRodT', K.rest_top], ['knRodB', K.rest_bottom], ['knMu', K.mu ?? 0.3]]) { $(id).value = v; $(id + 'V').textContent = v; } }
   function knobReadout() { const st = sim && sim.knobState, K = sim && sim.knobs;
     if (!K || !st) { $('r_knob').textContent = 'off'; $('r_knobSw').textContent = 'off (Machine tab → Singulator knobs)'; return; }
-    const h = K.reduce((a, k) => a + k.hits, 0), F = Math.max(...K.map(k => k.Fpk)), d = x => `${fmt(Math.max(0, x), 1)} mm in`;
-    const full = st.full > 0 ? `${d(st.full)}, tip ${fmt(st.clearFull, 1)} mm off the back plate` : `still inside the hole (${fmt(-st.full, 1)} mm short of the cover face)`;
-    const warn = st.bottomed ? ' ⚠ rod bottoms on the back plate — shorten the rod or lower the throw' : '';
-    $('r_knobSw').textContent = `at full throw (${fmt(st.throwMM, 1)} mm): ${full}${warn}`;
-    $('r_knob').textContent = `now ${d(st.ins)} · at full throw ${st.full > 0 ? d(st.full) + `, ${fmt(st.clearFull, 1)} mm off the plate` : 'not reaching the channel'}${warn} · ${h ? 'pill touching' : 'no contact'}, peak ${fmt(F, 2)} N`;
+    const h = K.reduce((a, k) => a + k.hits, 0), F = Math.max(...K.map(k => k.Fpk));
+    const one = (n, r) => `${n} ${r.full > 0 ? `${fmt(r.full, 1)} mm in, tip ${fmt(r.clearFull, 1)} mm off the plate` : `not reaching the channel (${fmt(-r.full, 1)} mm short)`}${r.bottomed ? ' ⚠ bottoms on the back plate' : ''}`;
+    const all = ['top', 'bottom'].filter(n => st.rods[n]).map(n => one(n, st.rods[n])).join(' · ');
+    const warn = st.bottomed ? ' — shorten that rod or lower the throw' : '';
+    $('r_knobSw').textContent = `at full throw (${fmt(st.throwMM, 1)} mm): ${all}${warn}`;
+    $('r_knob').textContent = `at full throw: ${all}${warn} · now ${['top', 'bottom'].filter(n => st.rods[n]).map(n => `${n} ${fmt(Math.max(0, st.rods[n].ins), 1)} mm in`).join(', ')} · ${h ? 'pill touching' : 'no contact'}, peak ${fmt(F, 2)} N`;
     K.forEach(k => k.hits = 0); }
   function singUI() { knobUI(); const g = S.sing; $('sgOn').checked = !!g.on; $('sgAxis').value = g.axis; for (const [id, k] of [['sgU', 'u_mm'], ['sgX', 'x_mm'], ['sgV', 'v_mm'], ['sgLen', 'len_mm'], ['sgR', 'r_mm'], ['sgMu', 'mu']]) { $(id).value = g[k]; $(id + 'V').textContent = g[k]; } $('dustTack').checked = !!S.dustTack; $('dustStatic').value = S.dustStatic; $('dustStaticV').textContent = S.dustStatic; }
   /* ================================================================ dispenser bank */
@@ -4203,7 +4219,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   card('checks', SW, 'Double-feed checks', [scopeNote(), ...take(['pbOn', 'pbCal']), ...span('pbTol', 'r_probe')]);
   // --- hardware: the physical machine, shared by every cartridge
   card('model', HW, 'Machine model', rest('Machine model'));
-  card('layout', HW, 'Belt position & width', rest('Belt layout'));
+  card('layout', HW, 'Belt position, width & nip', rest('Belt layout'));
   card('foam', HW, 'Foam belts', rest('Foam belts'));
   card('tex', HW, 'Belt surface texture', rest('Belt texture'));
   card('drive', HW, 'Drive train', [...take(['camPhase', 'camBump', 'ctLash']), ...span('geoCam', 'camInfo')]);
@@ -4283,13 +4299,13 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     safety: () => (on('sfOn') ? 'safety gate on' : 'safety gate off') + (S_().knobs && (S_().knobs.top || S_().knobs.bottom) ? ' · knobs follow its throw' : ''),
     checks: () => `S1 check ${on('pbOn') ? 'on' : 'off'} · ${txt('pbCal') || 3} calibration pills · ${txt('pbTries')} retries`,
     model: () => (txt('mdInfo').split('.')[0] || '').slice(0, 48),
-    layout: () => `${txt('geoW')} mm wide`,
+    layout: () => `${txt('geoW')} mm wide` + (+txt('geoGB') || +txt('geoGT') ? ` · nip ${+txt('geoGB') >= 0 ? '+' : ''}${txt('geoGB')} / ${+txt('geoGT') >= 0 ? '+' : ''}${txt('geoGT')} mm (bottom / top)` : ''),
     foam: () => `${txt('foamType')} · ${txt('thick')} mm`,
     tex: () => /^smooth/i.test(txt('texInfo')) ? 'smooth' : 'textured',
     drive: () => { const c = txt('camShape'); return (/pick/.test(c) ? 'CAD cam' : c) + ` · backlash ${txt('ctLash')}°`; },
     container: () => (on('thOn') ? `custom throat ${txt('thW')} mm` : 'CAD throat') + (/original/i.test(txt('hopInfo')) || !txt('hopInfo') ? '' : ' · custom container'),
     sing: () => on('sgOn') ? `${txt('sgAxis').split(' ')[0]} r ${txt('sgR')} mm · μ ${txt('sgMu')}` : 'off',
-    knobs: () => { const t = on('knTop'), b = on('knBot'); return t || b ? [t && 'top', b && 'bottom'].filter(Boolean).join(' + ') + ` · rod tip ${txt('knRod')} mm at rest` : 'off'; },
+    knobs: () => { const t = on('knTop'), b = on('knBot'); return t || b ? [t && 'top', b && 'bottom'].filter(Boolean).join(' + ') + ` · rods ${txt('knRodT')} / ${txt('knRodB')} mm at rest` : 'off'; },
     sensors: () => 'S1 probe · S2 exit · S3 gate',
     xp: () => { const n = +(($('xpSel') || {}).dataset || {}).n || 0; return n ? `${n} part${n > 1 ? 's' : ''}` : 'none'; },
     hum: () => `room ${txt('hmAmb')} % · chamber ${txt('hmDes')} %`,
