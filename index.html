@@ -750,6 +750,18 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     return u + dT;
   }
   function isDefaultGeom(geom) { const g = normGeom(geom); return g.uBot === GEOM0.uBot && g.uTop === GEOM0.uTop && g.W === GEOM0.W; }
+  // width only: everything in front of the belt face moves in/out with the belt width (same v map as shellMap), nothing
+  // moves along the incline -- the outer shell / front cover must stay flush with the belts' front face or pills escape
+  function xformWidth(v0, cad, geom) {
+    const g = normGeom(geom); if (g.W === GEOM0.W) return v0;
+    const F = cad.frame, O = F.O, ex = F.ex, eu = F.eu, ev = F.ev, sc = g.W / GEOM0.W, sh = vShift(g.W), vB = GEOM0.W + 0.2, v = new Float32Array(v0.length);
+    for (let i = 0; i < v0.length; i += 3) {
+      const d0 = v0[i] - O[0], d1 = v0[i + 1] - O[1], d2 = v0[i + 2] - O[2], w = d0 * ev[0] + d1 * ev[1] + d2 * ev[2];
+      const dw = (w <= 0 ? w : w <= vB ? w * sc : w + sh) - w;
+      for (let k = 0; k < 3; k++) v[i + k] = v0[i + k] + dw * ev[k];
+    }
+    return v;
+  }
   function xformShell(v0, cad, geom, topFixed) {      // world-mm vertex array -> new array
     if (isDefaultGeom(geom)) return v0;
     const F = cad.frame, O = F.O, ex = F.ex, eu = F.eu, ev = F.ev, map = shellMap(geom, topFixed), v = new Float32Array(v0.length);
@@ -883,7 +895,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   // container / plate mesh for a belt layout (world mm): stretch with the idlers (container keeps its top fixed and gets
   // a slot for a raised belt), or the unchanged CAD mesh when the container is not set to follow
   function shellPart(role, v, t, cad, geom, follow, foamH_mm, texH_mm, throat, builtin) {
-    if (role === 'shell') return { v, t };   // the outer shell never moves with the belt layout
+    if (role === 'shell') return { v: isDefaultGeom(geom) ? v : xformWidth(v, cad, geom), t };   // the outer shell keeps its place along the incline, but its front stays flush with the belt face
     if (role === 'hopper' && throat && throat.on && builtin) t = removeThroatCAD(v, t, cad);
     if (isDefaultGeom(geom)) return { v, t };
     if (role === 'plate') return { v: xformShell(v, cad, geom, false), t };
@@ -988,6 +1000,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     sim.dustFx = { cap: 20000, head: 0, rs: 12345, acc: 0, per: 1e-10, x: new Float32Array(20000), y: new Float32Array(20000), z: new Float32Array(20000), t: new Float32Array(20000).fill(-99), w: new Uint8Array(20000), ty: new Uint8Array(20000) };
     sim.addPills = function (n, region) { return addPills(sim, n, region); };
     sim.setExtraParts = function (list) { return setExtraParts(sim, list); };
+    sim.setKnobs = cfg => setKnobs(sim, cfg); sim.knobs = null; sim.knobCfg = null;
     sim.setSingulator = function (o) { const old = sim.sing; sim.sing = singFrame(sim, o); if (sim.sing && old) { sim.sing.hits = old.hits; sim.sing.Fpk = old.Fpk; } sim.singOpts = o ? Object.assign({}, o) : null; return sim.sing; };
     if (opts.singulator) sim.setSingulator(opts.singulator);
     sim.step = function (nsteps) { for (let i = 0; i < nsteps; i++) { stepOnce(sim); if (sim.onStep) sim.onStep(sim); if (sim.dustFx && sim.t - (sim._dU ?? -1) >= DUST_DT) { dustUpdate(sim); sim._dU = sim.t; } } };
@@ -1920,8 +1933,39 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     const b = ax === 'v' ? w(x0, u0, v0 + L) : w(x0 + dir[0] * L / 2, u0 + dir[1] * L / 2, v0 + r);
     return { a, b, r, mu: Math.max(0, o.mu == null ? 0.3 : +o.mu), hits: 0, Fpk: 0 };
   }
-  function singContact(sim, B, i, k, X, Y, Z, rs, dt) {
-    const K = sim.sing, a = K.a, b = K.b, abx = b[0] - a[0], aby = b[1] - a[1], abz = b[2] - a[2], L2 = abx * abx + aby * aby + abz * abz;
+  /* Singulator knobs (Justin, 2026-12-02): two pins through the two Ø2 mm holes in the Mark 2 front cover (Body3), both on
+     the nip centre line, axis tilted ~25° from the cover normal (inward = toward the back plate and up the incline). They are
+     mechanically linked to the pill-width safety gate through a spring (lost motion): they slide in with the gate (link × its
+     travel) until they reach a servo-set stop, and the spring takes up the rest of the gate's stroke. The gate pushes 12-27 mm
+     but the holes need only 0-7 mm (13.8 mm reaches the back plate), so a rigid 1:1 link would drive them into the plate.
+     Bottom hole crosses the nip at the exit (u -4.6..1.7 for v 13.65..0), top hole above the top idler (u 33..39, entry).
+     Frame-local mm (x across, u up the incline, v out of the plate), measured from the CAD hole walls (radius 1.00 mm). */
+  const KNOB_HOLES = { bottom: [11.44, -9.02, 23.14], top: [11.50, 25.34, 30.33] }, KNOB_DIR = [0, 0.4191, -0.9080], KNOB_FACE_V = 12.5;
+  const KNOB_DEF = { top: true, bottom: true, link: 1, rest_mm: 0, r_mm: 0.95, mu: 0.3 };
+  // tip insertion (mm past the cover's inner face, along the hole) that leaves `clear` mm between the tip and the back plate
+  const knobInsFor = (clear, sh) => (KNOB_FACE_V + (sh || 0) - clear) / -KNOB_DIR[2];
+  function knobClearTarget(sim, C) { const p = sim.pillSpec || {}, s = p.shape || 'tablet'; let L = p.L ?? p.W ?? 8, W = p.W ?? 8, T = p.T ?? W; if (s === 'capsule' || s === 'sphere') T = W; if (s === 'sphere') L = W;
+    const d = [L, W, T].map(Number).sort((a, b) => b - a); return Math.max(0.5, ((C && C.knob_clear_k) ?? 1.3) * d[1]); }   // room for one pill's width, not two side by side
+  function setKnobs(sim, cfg) {
+    if (!cfg || !(cfg.top || cfg.bottom)) { sim.knobs = null; sim.knobCfg = null; return null; }
+    const c = Object.assign({}, KNOB_DEF, cfg), old = sim.knobs || [];
+    sim.knobCfg = c; sim.knobs = ['bottom', 'top'].filter(n => c[n]).map(n => { const o = old.find(k => k.name === n); return { name: n, p0: KNOB_HOLES[n], r: Math.max(0.2, c.r_mm) * 1e-3, mu: Math.max(0, c.mu), a: [0, 0, 0], b: [0, 0, 0], ins: 0, hits: o ? o.hits : 0, Fpk: o ? o.Fpk : 0, _m: [0, 0, 0], _hl: 0 }; });
+    knobsUpdate(sim); return sim.knobs;
+  }
+  function knobsUpdate(sim) {
+    const K = sim.knobs; if (!K) return; const c = sim.knobCfg, C = sim.ctrl, sf = sim.safety, sh = vShift(sim.W * 1e3);   // the cover (and its holes) moves with the belt width
+    const linked = c.link * (sf ? sf.off * 1e3 : 0);
+    const auto = !C || C.knob_auto !== false, clear = auto ? knobClearTarget(sim, C) : Math.max(0.3, +((C && C.knob_clear_mm) ?? 9));
+    const stop = Math.min(knobInsFor(0.3, sh), knobInsFor(clear, sh));   // servo stop: tip `clear` mm off the back plate, never through it
+    const ins = Math.max(-6, Math.min(stop, c.rest_mm + linked));
+    sim.knobState = { stop, clear, ins, tipV: KNOB_FACE_V + sh + ins * KNOB_DIR[2], linked, atStop: c.rest_mm + linked >= stop };
+    for (const k of K) { const p0 = [k.p0[0], k.p0[1], k.p0[2] + sh], sF = (KNOB_FACE_V - k.p0[2]) / KNOB_DIR[2], s1 = sF + ins, s0 = s1 - 20;   // pin: tip at s1, 20 mm of it back up the hole
+      const w = s => [0, 1, 2].map(j => sim.O[j] + (p0[0] + s * KNOB_DIR[0]) * 1e-3 * sim.EX[j] + (p0[1] + s * KNOB_DIR[1]) * 1e-3 * sim.EU[j] + (p0[2] + s * KNOB_DIR[2]) * 1e-3 * sim.EV[j]);
+      const tip = w(s1 - k.r * 1e3), back = w(s0); k.a = back; k.b = tip; k.ins = ins;
+      k._hl = 0.5 * Math.hypot(tip[0] - back[0], tip[1] - back[1], tip[2] - back[2]); k._m = [0, 1, 2].map(j => 0.5 * (tip[j] + back[j])); }
+  }
+  function singContact(sim, B, i, k, X, Y, Z, rs, dt, KK) {
+    const K = KK || sim.sing, a = K.a, b = K.b, abx = b[0] - a[0], aby = b[1] - a[1], abz = b[2] - a[2], L2 = abx * abx + aby * aby + abz * abz;
     let t = L2 > 0 ? ((X - a[0]) * abx + (Y - a[1]) * aby + (Z - a[2]) * abz) / L2 : 0; t = t < 0 ? 0 : t > 1 ? 1 : t;
     const qx = a[0] + t * abx, qy = a[1] + t * aby, qz = a[2] + t * abz, dx = X - qx, dy = Y - qy, dz = Z - qz, d2 = dx * dx + dy * dy + dz * dz, R = rs + K.r;
     if (d2 >= R * R || d2 < 1e-18) return;
@@ -2033,7 +2077,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   function stepOnce(sim) {
     const P = sim.P, B = sim.bodies, dt = P.dt, n = B.n;
     if (P.restSleep && restCheck(sim)) {   // at rest: advance everything except the (unchanging) contact solve
-      if (sim.gate) { if (!sim.ctrl || (sim.ctrl.mode !== 'feed' && sim.ctrl.mode !== 'logic')) sim.gate.open = true; gateStep(sim, dt); } if (sim.safety) safetyStep(sim, dt);
+      if (sim.gate) { if (!sim.ctrl || (sim.ctrl.mode !== 'feed' && sim.ctrl.mode !== 'logic')) sim.gate.open = true; gateStep(sim, dt); } if (sim.safety) safetyStep(sim, dt); if (sim.knobs) knobsUpdate(sim);
       sim.t += dt; sim.steps++; sim.wearT += dt; sim.restT = (sim.restT || 0) + dt;
       if (sim.ctrl) ctrlStep(sim, dt);
       if ((sim.steps & 15) === 0) { const f = sim.foam, cl = sim.cells, dtr = dt * 16, kr = Math.exp(-dtr / f.tauRec), kd = Math.exp(-dtr / 0.05);
@@ -2046,7 +2090,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     const PPX = B.ppx || (B.ppx = new Map());
     if ((sim.steps & 1023) === 0) for (const [k_, e_] of PPX) if (e_[3] < sim.steps) PPX.delete(k_);   // drop broken pill-pill contacts
     if (sim.gate) { if (!sim.ctrl || (sim.ctrl.mode !== 'feed' && sim.ctrl.mode !== 'logic')) sim.gate.open = true; gateStep(sim, dt); }   // continuous (or no controller): gate held open
-    if (sim.safety) safetyStep(sim, dt);
+    if (sim.safety) safetyStep(sim, dt); if (sim.knobs) knobsUpdate(sim);
     sim.omegaCam = -P.rpm * TAU / 60;
     sim.theta += sim.omegaCam * dt;
     sim.thetaLoc[0] = sim.theta; sim.thetaLoc[1] = sim.theta + P.phaseB;
@@ -2233,6 +2277,8 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
       if (sim.sing) { const K = sim.sing; if (K._hl == null) { K._hl = 0.5 * Math.hypot(K.b[0] - K.a[0], K.b[1] - K.a[1], K.b[2] - K.a[2]); K._m = [0, 1, 2].map(j => 0.5 * (K.a[j] + K.b[j])); }
         const mx = X - K._m[0], my = Y - K._m[1], mz = Z - K._m[2], RR = K._hl + K.r + rs + 1e-9;   // bounding sphere of the singulator rod
         if (mx * mx + my * my + mz * mz < RR * RR) singContact(sim, B, i, k, X, Y, Z, rs, dt); }
+      if (sim.knobs) for (const K of sim.knobs) { const mx = X - K._m[0], my = Y - K._m[1], mz = Z - K._m[2], RR = K._hl + K.r + rs + 1e-9;
+        if (mx * mx + my * my + mz * mz < RR * RR) singContact(sim, B, i, k, X, Y, Z, rs, dt, K); }
       if (sim.xp) extraContact(sim, B, i, k, X, Y, Z, rs, dt);
       if (!sim.noFoam) {   // same reach test foamContact starts with, done once for both belts (skips the call for the hopper bulk)
         const hR = sim.P.thickness + (sim.tex && sim.tex.active ? sim.tex.hmax : 0) + sim.Rb, ddx = X - sim.O[0], ddy = Y - sim.O[1], ddz = Z - sim.O[2];
@@ -2305,7 +2351,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
       const T = { Float32Array, Float64Array, Uint32Array, Int32Array, Uint8Array, Int8Array, Uint16Array, Int16Array }[o.$ta]; return new T(bin.buffer, bin.byteOffset, bin.byteLength / T.BYTES_PER_ELEMENT); }
     const r = {}; for (const k in o) r[k] = specDecode(o[k]); return r;
   }
-  const TUNE_CTRL_KEYS = ['ramp_ms', 'stop_delay_ms', 'timeout_s', 'gap_ms', 'vib_with_motor', 'trigger', 'backup', 'backup_mm', 'backup_mm_s', 'backlash_deg', 'gate_close_ms', 'gate_wait_s', 'wait_gate', 'snap_on_double', 'release_wait_s', 'gate_open_on', 'probe_check', 'stack_tol_pct', 'min_gap_mm', 'gate_lead_ms', 'vib_s1', 'clear_max_s', 'clear_retries', 'safety_on', 'safety_auto', 'safety_push_mm', 'safety_margin_mm', 'safety_speed_mm_s'];
+  const TUNE_CTRL_KEYS = ['ramp_ms', 'stop_delay_ms', 'timeout_s', 'gap_ms', 'vib_with_motor', 'trigger', 'backup', 'backup_mm', 'backup_mm_s', 'backlash_deg', 'gate_close_ms', 'gate_wait_s', 'wait_gate', 'snap_on_double', 'release_wait_s', 'gate_open_on', 'probe_check', 'stack_tol_pct', 'min_gap_mm', 'gate_lead_ms', 'vib_s1', 'clear_max_s', 'clear_retries', 'safety_on', 'safety_auto', 'safety_push_mm', 'safety_margin_mm', 'safety_speed_mm_s', 'knob_auto', 'knob_clear_k', 'knob_clear_mm'];
   function tuneTrial(spec, soft, o) {
     o = Object.assign({ seed: 1, load: 20, doses: 8, rh: null, settle_s: 0.6, gap_s: 0.6 }, o || {}); soft = soft || {};
     const w0 = Date.now(), cp = x => x == null ? x : JSON.parse(JSON.stringify(x));
@@ -2318,6 +2364,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     if (spec.tex) sim.tex = spec.tex;
     if (spec.xp && spec.xp.length) sim.setExtraParts(spec.xp.map(q => Object.assign({}, q, { grid: null })));
     if (spec.sing) sim.setSingulator(spec.sing);
+    if (spec.knobs) sim.setKnobs(spec.knobs);
     Object.assign(sim.foam, spec.foam || {});
     if (spec.hum && sim.hum) Object.assign(sim.hum, spec.hum);
     const rh = o.rh ?? spec.pillRH; if (rh != null) { sim.setPillRH(rh); if (sim.hum) sim.hum.rh = sim.hum.amb = sim.hum.des = rh; }
@@ -2419,7 +2466,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     const best = (finals.length ? finals : ranking)[0], baseC = cands[0];
     return { stopped: stop, plan: P, space: space.map(s => s.key), seeds, elapsed_s: (Date.now() - t0) / 1000, jobs: jobsDone.n, best: best ? view(best) : null, base: baseC.trials.length ? view(baseC) : null, ranking: ranking.slice(0, 20).map(view) };
   }
-  return { createSim, gelTackFactor, tuneSearch, TUNE_SPACE, TUNE_PRESETS, wilsonUB, tuneTrial, tuneScore, tuneSum, specDecode, TUNE_W, gateStroke, safetyAutoPush, safetyWidth, gateBlockTimeOpen, exitPlan, exitModel, pctl: (a, p) => pct(a, p), gateTravelFor, rayTri, dustUpdate, dustLand, dustRayY, dustGateDown, dustMovers, beltPoint, newCtrl, newSensor, sensorGeom, triGrid, autoGap, singFrame, dustCover, dustAgg, feedStats, PILL_MATS, DUST_KAPPA, throatMesh, normThroat, THROAT0, frontProfile, uMap, setGeom0, glassMesh, glassBoxes, xformShell, shellMap, shellPart, cutBeltSlot, normGeom, GEOM0, vShift, CSET_T, GLASS, texH, makePillType, foamStress, foamFromPreset, FOAMS, shore00ToE, EToShore00, DEFAULTS, normSpec, buildBeltTables, depthFn, rng, closestPtTri };
+  return { KNOB_HOLES, KNOB_DIR, KNOB_FACE_V, knobInsFor, knobClearTarget, createSim, gelTackFactor, tuneSearch, TUNE_SPACE, TUNE_PRESETS, wilsonUB, tuneTrial, tuneScore, tuneSum, specDecode, TUNE_W, gateStroke, safetyAutoPush, safetyWidth, gateBlockTimeOpen, exitPlan, exitModel, pctl: (a, p) => pct(a, p), gateTravelFor, rayTri, dustUpdate, dustLand, dustRayY, dustGateDown, dustMovers, beltPoint, newCtrl, newSensor, sensorGeom, triGrid, autoGap, singFrame, dustCover, dustAgg, feedStats, PILL_MATS, DUST_KAPPA, throatMesh, normThroat, THROAT0, frontProfile, uMap, setGeom0, glassMesh, glassBoxes, xformShell, shellMap, shellPart, cutBeltSlot, normGeom, GEOM0, vShift, CSET_T, GLASS, texH, makePillType, foamStress, foamFromPreset, FOAMS, shore00ToE, EToShore00, DEFAULTS, normSpec, buildBeltTables, depthFn, rng, closestPtTri };
 });
 </script>
 <script>/* FoamFeed app: WebGL2 renderer + UI around engine.js (FF) */
@@ -2437,7 +2484,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     foamName: 'Silicone sponge', shore: 40, thick: 4.5, rpm: 12, g: 9.81, speed: 1, dtMode: 1e-4,
     pill: { shape: 'tablet', W: 8, L: 8, T: 3.5, edge: 0.8, density: 1300, muFoam: 0.6, muHard: 0.35, rest: 0.35 },
     count: 10, paused: false, sectionOn: false, sectionX: 22.5, hopperAlpha: 0.22, shellAlpha: 0.12, showHeat: true, camPhase: 0, camBump: 1, vib: { on: true, freq: 40, accel_g: 0.5, axis: 'plate' },
-    geom: { bot: 0, top: 0, W: 8 }, hopFollow: true, wearX: 1, throat: { on: false, width: 39, sideDeg: 0, depth: 9, frontDeg: 41 }, crushN: null, loadCol: false, dustShow: true, dustTack: true, dustStatic: 1, sing: { on: false, axis: 'v', u_mm: 11, x_mm: 0, v_mm: 0, len_mm: 3, r_mm: 1.5, mu: 0.3 }, ctrl: null,   // belt layout: idler offsets from the CAD (mm), belt width (mm); foam-wear time-lapse
+    geom: { bot: 0, top: 0, W: 8 }, hopFollow: true, wearX: 1, throat: { on: false, width: 39, sideDeg: 0, depth: 9, frontDeg: 41 }, crushN: null, loadCol: false, dustShow: true, dustTack: true, dustStatic: 1, sing: { on: false, axis: 'v', u_mm: 11, x_mm: 0, v_mm: 0, len_mm: 3, r_mm: 1.5, mu: 0.3 }, knobs: { top: false, bottom: false, link: 1, rest_mm: 0, r_mm: 0.95, mu: 0.3 }, ctrl: null,   // belt layout: idler offsets from the CAD (mm), belt width (mm); foam-wear time-lapse
   };
   let sim = null, pending = null;
 
@@ -2459,7 +2506,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   function applyParams() {
     if (!sim) return;
     if (typeof TEX !== 'undefined' && sim.cells) applyTex();
-    applyVib(); applyTire(); applyHum(); applySing(); xpApply(); sim.P.dustTack = S.dustTack ? 1 : 0; sim.P.dustStatic = S.dustStatic;
+    applyVib(); applyTire(); applyHum(); applySing(); if (typeof applyKnobs === 'function') applyKnobs(); xpApply(); sim.P.dustTack = S.dustTack ? 1 : 0; sim.P.dustStatic = S.dustStatic;
     if (S.ctrl && (S.ctrl.mode === 'feed' || S.ctrl.mode === 'logic') && sim.ctrl) sim.ctrl.rpmRun = S.rpm; else sim.P.rpm = S.rpm; sim.P.thickness = S.thick * 1e-3; sim.P.gravity = [0, 0, -S.g]; sim.P.dt = S.dtMode; sim.P.phaseB = S.camPhase * PI / 180; sim.P.wearX = S.wearX || 1; sim.P.camBump = S.camBump === 0 ? 0 : 1;
     applyCtrl();
   }
@@ -2744,6 +2791,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
       let c = hsv(B.hue[i]); if (S.loadCol) { const f = Math.min(1, (B.sq[i] || 0) / crushLimit()), w = Math.min(1, Math.sqrt(f)); c = [c[0] + (1 - c[0]) * w, c[1] * (1 - w), c[2] * (1 - w)]; }
       draw(pillMesh, M, c, 1, false, true); }
     if (singGL && sim.sing) draw(singGL, I, [0.95, 0.45, 0.85], 1, false);
+    if (typeof knobMeshes === 'function') for (const m of knobMeshes()) draw(m, I, [0.25, 0.75, 0.95], 1, false);
     { const Mx = m4.ident(); Mx[12] = -bo[0]; Mx[13] = -bo[1]; Mx[14] = -bo[2];   // imported parts live in bank (world) coordinates
       for (const p of XP) if (p.mesh) { const c = p.col, col = [1, 3, 5].map(k => parseInt(c.slice(k, k + 2), 16) / 255); if (p.alpha < 0.99) { gl.enable(gl.BLEND); gl.depthMask(false); draw(p.mesh, Mx, col, p.alpha, true); gl.depthMask(true); } else draw(p.mesh, Mx, col, 1, true); } gl.disable(gl.BLEND); }
     // dust specks: advanced by the engine (FFx.dustUpdate, every 5 ms of sim time); drawn where it left them
@@ -2859,6 +2907,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
         for (let k = 0; k < BANK.n; k++) { const u = BANK.units[k], mt = (k === BANK.cur ? S.pill : u.pill).mat || 'pressed'; (T[mt] || (T[mt] = { shed: 0, esc: 0, n: 0 })).n++; }
         $('r_dustAll').textContent = `${BANK.n} dispenser${BANK.n === 1 ? '' : 's'} · shed ${mz(sh)} · escaped ${mz(es)}${pc(es, sh)}`;
         $('r_dustType').textContent = Object.entries(T).map(([mt, v]) => `${lab(mt)} ×${v.n}: ` + (v.shed > 0 ? `shed ${mz(v.shed)}, escaped ${mz(v.esc)}` : (FFx.PILL_MATS[mt] && !(FFx.PILL_MATS[mt].fri > 0) ? 'no dust (does not powder)' : 'none yet'))).join(' · ') || '—'; }
+      if (typeof knobReadout === 'function') knobReadout();
       { const K = sim.sing; $('r_sing').textContent = K ? `${K.hits ? 'pill touching it' : 'no contact'} · peak push ${fmt(K.Fpk, 2)} N` : 'off'; if (K) K.hits = 0; }
       { const th = st.dustTh || 0; st.dustTh = 0; $('r_dustTh').textContent = sim.P.dustTack > 0 ? (th > 0 ? `${fmt(th * 100, th < 0.01 ? 3 : 1)}% of the contact covered → grip −${fmt(th * 65, th < 0.01 ? 3 : 1)}%, tack −${fmt(th * 100, th < 0.01 ? 3 : 1)}%` : 'clean') : 'ignored'; }
       $('r_dustW').textContent = st.dust > 0 ? `belts ${fmt(st.dustBy[0] / st.dust * 100, 0)}% · pile ${fmt(st.dustBy[1] / st.dust * 100, 0)}% · walls ${fmt(st.dustBy[2] / st.dust * 100, 0)}%` : '—';
@@ -2981,7 +3030,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   $('geoReset').onclick = () => { S.geom = { bot: 0, top: 0, W: 8 }; syncUI(); applyGeom(); };
 
   /* ---- sensors + feed control (engine: newCtrl / ctrlStep) */
-  function CT_DEF() { return { mode: 'feed', ramp_ms: 20, stop_delay_ms: 0, timeout_s: 15, gap_ms: 300, vib_with_motor: true, trigger: 1, backup: false, backup_mm: 2, backup_mm_s: 5, backlash_deg: 0.5, gate_close_ms: 10, gate_wait_s: 3, wait_gate: true, snap_on_double: true, release_wait_s: 0.5, gate_open_on: 'jit', probe_check: false, stack_tol_pct: 30, min_gap_mm: 0, gate_lead_ms: 30, vib_s1: true, clear_max_s: 5, clear_retries: 10, cal_pills: 3, gate_stroke_mm: 17, gate_speed: 0.10, safety_on: true, safety_auto: true, safety_push_mm: 6, safety_margin_mm: 1, safety_speed_mm_s: 50, n: 1, sel: 1,
+  function CT_DEF() { return { mode: 'feed', ramp_ms: 20, stop_delay_ms: 0, timeout_s: 15, gap_ms: 300, vib_with_motor: true, trigger: 1, backup: false, backup_mm: 2, backup_mm_s: 5, backlash_deg: 0.5, gate_close_ms: 10, gate_wait_s: 3, wait_gate: true, snap_on_double: true, release_wait_s: 0.5, gate_open_on: 'jit', probe_check: false, stack_tol_pct: 30, min_gap_mm: 0, gate_lead_ms: 30, vib_s1: true, clear_max_s: 5, clear_retries: 10, cal_pills: 3, knob_auto: true, knob_clear_k: 1.3, knob_clear_mm: 9, gate_stroke_mm: 17, gate_speed: 0.10, safety_on: true, safety_auto: true, safety_push_mm: 6, safety_margin_mm: 1, safety_speed_mm_s: 50, n: 1, sel: 1,
     sensors: [{ on: true, zone: 'probe', up_mm: 22 }, { on: true, zone: 'exit', below_mm: 0, count_on: 'clear' }, { on: true, zone: 'gate', pos_mm: 4 }].map(o => Object.assign({ side_mm: 0, axis: 'frontback', beam_mm: 1, response_ms: 0.5, min_block_ms: 1, min_clear_ms: 5, count_on: 'break' }, o)) }; }
   function ctS() { if (!S.ctrl || !Array.isArray(S.ctrl.sensors)) S.ctrl = CT_DEF(); if (S.ctrl.sensors.length && !S.ctrl.sensors[0].zone) { const o = S.ctrl.sensors[0]; S.ctrl.sensors = []; S.ctrl.trigger = 1; S.ctrl.sel = 1; S.ctrl._old = o; } const d = CT_DEF(); for (const k in d) if (S.ctrl[k] == null) S.ctrl[k] = d[k]; S.ctrl.sensors = d.sensors.map((x, i) => Object.assign(x, S.ctrl.sensors[i] || {})); if (S.ctrl._old) { for (const k of ['below_mm', 'side_mm', 'axis', 'beam_mm', 'response_ms', 'min_block_ms', 'count_on']) if (S.ctrl._old[k] != null) S.ctrl.sensors[1][k] = S.ctrl._old[k]; delete S.ctrl._old; }
     if (S.ctrl.sensors[0] && S.ctrl.sensors[0].zone === 'entry') { S.ctrl.sensors[0].zone = 'probe'; S.ctrl.sensors[0].up_mm = 22; delete S.ctrl.sensors[0].pos_mm; }   // S1 is now the in-conveyor length probe
@@ -2990,7 +3039,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     if (!sim) return; const c = ctS();
     if (!sim.ctrl) { sim.ctrl = FFx.newCtrl({ trigger: c.trigger, sensors: c.sensors.map(x => Object.assign({}, x)) }); }
     const C = sim.ctrl, was = C.mode; if (typeof calPut === 'function') calPut(C);
-    for (const k of ['cal_pills', 'ramp_ms', 'stop_delay_ms', 'timeout_s', 'gap_ms', 'vib_with_motor', 'trigger', 'backup', 'backup_mm', 'backup_mm_s', 'backlash_deg', 'gate_close_ms', 'gate_wait_s', 'wait_gate', 'snap_on_double', 'release_wait_s', 'gate_open_on', 'probe_check', 'stack_tol_pct', 'min_gap_mm', 'gate_lead_ms', 'vib_s1', 'clear_max_s', 'clear_retries', 'safety_on', 'safety_auto', 'safety_push_mm', 'safety_margin_mm', 'safety_speed_mm_s']) if (c[k] !== undefined) C[k] = c[k];
+    for (const k of ['knob_auto', 'knob_clear_k', 'knob_clear_mm', 'cal_pills', 'ramp_ms', 'stop_delay_ms', 'timeout_s', 'gap_ms', 'vib_with_motor', 'trigger', 'backup', 'backup_mm', 'backup_mm_s', 'backlash_deg', 'gate_close_ms', 'gate_wait_s', 'wait_gate', 'snap_on_double', 'release_wait_s', 'gate_open_on', 'probe_check', 'stack_tol_pct', 'min_gap_mm', 'gate_lead_ms', 'vib_s1', 'clear_max_s', 'clear_retries', 'safety_on', 'safety_auto', 'safety_push_mm', 'safety_margin_mm', 'safety_speed_mm_s']) if (c[k] !== undefined) C[k] = c[k];
     if (sim.safety) { const s = sim.safety; s.speed = Math.max(1, c.safety_speed_mm_s ?? 50) * 1e-3; const tp = S.pill && S.pill.safety_push_mm; s.auto = tp == null ? FFx.safetyAutoPush(sim, (c.safety_margin_mm ?? 1) * 1e-3) : null; s.push = s.auto ? s.auto.push : Math.max(0, tp) * 1e-3; s.max = (s.prof.w.length - 1) * s.prof.dy; }
     if (sim.gate) { const g = sim.gate, st = Math.min(c.gate_stroke_mm ?? 17, (g.link.wall || 99) - (g.base || 0)); g.strokeMM = st; g.travel = FFx.gateTravelFor(g, (g.base || 0) + st); sim.gate.speed = c.gate_speed; }
     c.sensors.forEach((x, i) => { for (const k of ['on', 'zone', 'pos_mm', 'up_mm', 'below_mm', 'side_mm', 'axis', 'beam_mm', 'response_ms', 'min_block_ms', 'min_clear_ms', 'count_on']) if (x[k] !== undefined) C.sensors[i][k] = x[k]; });
@@ -3559,7 +3608,39 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   $('sgAxis').onchange = () => { S.sing.axis = $('sgAxis').value; applySing(); };
   $('dustTack').onchange = () => { S.dustTack = $('dustTack').checked; if (sim) sim.P.dustTack = S.dustTack ? 1 : 0; };
   hook('dustStatic', v => { S.dustStatic = +v; if (sim) sim.P.dustStatic = S.dustStatic; });
-  function singUI() { const g = S.sing; $('sgOn').checked = !!g.on; $('sgAxis').value = g.axis; for (const [id, k] of [['sgU', 'u_mm'], ['sgX', 'x_mm'], ['sgV', 'v_mm'], ['sgLen', 'len_mm'], ['sgR', 'r_mm'], ['sgMu', 'mu']]) { $(id).value = g[k]; $(id + 'V').textContent = g[k]; } $('dustTack').checked = !!S.dustTack; $('dustStatic').value = S.dustStatic; $('dustStaticV').textContent = S.dustStatic; }
+  /* singulator knobs through the two front-cover holes (engine setKnobs): hardware on/off + link in S.knobs (shared by the
+     bank); where the servo stop sits is software (controller knob_auto / knob_clear_k / knob_clear_mm, per dispenser) */
+  $('r_sing').closest('.kv').insertAdjacentHTML('afterend', `<h2>Singulator knobs (front-cover holes)</h2>
+<small>Two Ø2 mm pins through the holes in the front cover, on the nip centre line: the bottom one at the exit, the top one above the top roller. They are pushed in together with the pill-width safety bar (spring link) until they hit a servo-set stop, so the channel in front of them only has room for one pill, not two side by side.</small>
+<div class="row"><label for="knTop" title="pin through the upper hole (entry, above the top roller)">Top knob</label><input type="checkbox" id="knTop" style="justify-self:start"></div>
+<div class="row"><label for="knBot" title="pin through the lower hole (at the exit, by the bottom roller)">Bottom knob</label><input type="checkbox" id="knBot" style="justify-self:start"></div>
+<div class="row"><label for="knAuto" title="Auto: the servo stop leaves (pill width × factor) between the pin tip and the back plate — room for one pill, not two. Manual: set the gap yourself.">Servo stop</label><select id="knAuto" style="grid-column:2/4"><option value="1">Auto from the pill</option><option value="0">Manual</option></select></div>
+<div class="row"><label for="knK" title="gap left between the pin tip and the back plate, as a multiple of the pill's width (1 = touching a single pill, 2 = two pills fit)">Gap × pill width</label><input type="range" id="knK" min="1" max="2" step="0.05" value="1.3"><span class="v"><span id="knKV">1.3</span></span></div>
+<div class="row"><label for="knClear" title="manual: gap between the pin tip and the back plate (belt is 13.65 mm wide; 13.65 = pin flush, no effect)">Gap (manual)</label><input type="range" id="knClear" min="0.5" max="14" step="0.1" value="9"><span class="v"><span id="knClearV">9</span> mm</span></div>
+<div class="row"><label for="knLink" title="pin travel per mm of safety-bar travel before it reaches its stop (1 = same distance)">Link ratio</label><input type="range" id="knLink" min="0.25" max="1.5" step="0.05" value="1"><span class="v"><span id="knLinkV">1</span></span></div>
+<div class="row"><label for="knMu" title="pill-pin friction (polished steel / acetal ~0.2, PLA ~0.35)">Friction</label><input type="range" id="knMu" min="0" max="1" step="0.02" value="0.3"><span class="v"><span id="knMuV">0.3</span></span></div>
+<div class="kv"><b>Knobs</b><span id="r_knob">—</span></div>`);
+  let knobGL = [], knobIns = null;
+  function applyKnobs() { if (!sim) return; const K = S.knobs || {}; sim.setKnobs(K.top || K.bottom ? K : null); knobIns = null; }
+  function knobMeshes() {   // the pins move with the safety bar: rebuild their meshes when they have moved
+    const K = sim && sim.knobs; if (!K) { if (knobGL.length) { knobGL.forEach(freeMesh); knobGL = []; } return knobGL; }
+    if (knobIns == null || Math.abs(K[0].ins - knobIns) > 0.02 || knobGL.length !== K.length) { knobGL.forEach(freeMesh); knobGL = K.map(k => capsuleMesh(k.a.map(x => x * 1e3), k.b.map(x => x * 1e3), k.r * 1e3)); knobIns = K[0].ins; }
+    return knobGL;
+  }
+  $('knTop').onchange = () => { S.knobs.top = $('knTop').checked; applyKnobs(); };
+  $('knBot').onchange = () => { S.knobs.bottom = $('knBot').checked; applyKnobs(); };
+  for (const [id, k] of [['knLink', 'link'], ['knMu', 'mu']]) hook(id, v => { S.knobs[k] = +v; applyKnobs(); });
+  $('knAuto').onchange = () => { ctS().knob_auto = $('knAuto').value === '1'; applyCtrl(); knobUI(); };
+  for (const [id, k] of [['knK', 'knob_clear_k'], ['knClear', 'knob_clear_mm']]) hook(id, v => { ctS()[k] = +v; applyCtrl(); });
+  function knobUI() { const K = S.knobs || (S.knobs = { top: false, bottom: false, link: 1, rest_mm: 0, r_mm: 0.95, mu: 0.3 }), c = ctS();
+    $('knTop').checked = !!K.top; $('knBot').checked = !!K.bottom; $('knAuto').value = c.knob_auto === false ? '0' : '1';
+    for (const [id, v] of [['knK', c.knob_clear_k ?? 1.3], ['knClear', c.knob_clear_mm ?? 9], ['knLink', K.link ?? 1], ['knMu', K.mu ?? 0.3]]) { $(id).value = v; $(id + 'V').textContent = v; }
+    $('knK').closest('.row').style.display = c.knob_auto === false ? 'none' : ''; $('knClear').closest('.row').style.display = c.knob_auto === false ? '' : 'none'; }
+  function knobReadout() { const st = sim && sim.knobState, K = sim && sim.knobs; if (!K || !st) { $('r_knob').textContent = 'off'; return; }
+    const h = K.reduce((a, k) => a + k.hits, 0), F = Math.max(...K.map(k => k.Fpk));
+    $('r_knob').textContent = `stop: tip ${fmt(st.clear, 1)} mm off the plate (${fmt(Math.max(0, st.stop), 1)} mm in) · now ${fmt(Math.max(0, st.ins), 1)} mm in${st.atStop ? ' (at stop)' : ''} · ${h ? 'pill touching' : 'no contact'}, peak ${fmt(F, 2)} N`;
+    K.forEach(k => k.hits = 0); }
+  function singUI() { knobUI(); const g = S.sing; $('sgOn').checked = !!g.on; $('sgAxis').value = g.axis; for (const [id, k] of [['sgU', 'u_mm'], ['sgX', 'x_mm'], ['sgV', 'v_mm'], ['sgLen', 'len_mm'], ['sgR', 'r_mm'], ['sgMu', 'mu']]) { $(id).value = g[k]; $(id + 'V').textContent = g[k]; } $('dustTack').checked = !!S.dustTack; $('dustStatic').value = S.dustStatic; $('dustStaticV').textContent = S.dustStatic; }
   /* ================================================================ dispenser bank */
   // per dispenser: medication label, pill, load size, and (while idle) a snapshot of the pills still inside it
   /* Per-dispenser software settings: what the real machine can change in firmware without touching hardware -- belt feed
@@ -3937,7 +4018,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     hopRaw = null; const Wm = Math.min(20, Math.max(4, +fr.W.toFixed(2))); FFx.setGeom0({ uTop: +fr.Lc.toFixed(3), W: Wm }); S.geom = { bot: 0, top: 0, W: Wm };   // the model is its own reference layout: no warp
     mcClear(); refreshFrame(); MD.applied = true; MD.foam = fr.foam; MD.foamOK = null;
     rebuildGLParts(); newSim(); syncUI(); applyGeom && applyGeom(); fitAll();
-    thickFlag(); if (Math.abs(fr.foam - S.thick) >= 0.2) { const sec = [...document.querySelectorAll('section.sec')].find(x => x.dataset.t === 'Foam belts'); if (sec) sec.classList.add('open'); }
+    thickFlag(); if (Math.abs(fr.foam - S.thick) >= 0.2) { const sec = [...document.querySelectorAll('section.sec')].find(x => (x.dataset.t === 'foam' || x.dataset.t === 'Foam belts')); if (sec) sec.classList.add('open'); }
     $('mdInfo').innerHTML = `<span class="ok">Using your model (${keep.length} parts).</span> ` + mdReport(fr, wh) + (Math.abs(fr.foam - S.thick) >= 0.2 ? ' <span class="warn">Foam thickness differs from your model — see the choice under Foam.</span>' : '') + (has('gate') ? ` Gate: your gate part${gShift ? ` (drawn open in the model — moved ${(-gShift).toFixed(1)} mm back to closed)` : ''}` + (ML ? `, driven by your own motion arms (servo axis y ${ML.link.C[0].toFixed(1)} z ${ML.link.C[1].toFixed(1)}, horn ${Math.hypot(ML.link.p2[0] - ML.link.C[0], ML.link.p2[1] - ML.link.C[1]).toFixed(1)} mm, rod ${Math.hypot(ML.link.p1[0] - ML.link.p2[0], ML.link.p1[1] - ML.link.p2[1]).toFixed(1)} mm); closes against the wall at y ${ML.front.toFixed(1)}, full stroke ${ML.link.wall_mm.toFixed(1)} mm to the back wall.` : ', moved by the built-in servo linkage.') : ' Gate: built-in.') + (has('safety') ? ' Pill width safety gate: your part, slides in along y (see Feed control).' : '');
   }
   // imported model vs the foam setting: flag a mismatch and let the user pick the model's foam or keep their own. Their
@@ -4019,7 +4100,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     return { kind: 'foamfeed-bench-spec', v: 1, created: new Date().toISOString(), geom0: Object.assign({}, FFx.GEOM0), cad: plainCopy(CAD, 0),
       opts: { tex: plainCopy(TEX, 0), pill: JSON.parse(JSON.stringify(pill || S.pill)), foam: S.foamName, shore: S.shore, glass: false, geom: simGeom(), hopperFollow: S.hopFollow, throat: JSON.parse(JSON.stringify(S.throat || null)), params: { rpm: S.rpm, thickness: S.thick * 1e-3, dt: S.dtMode, wearX: S.wearX } },
       P: plainCopy(sim.P, 0), tex: plainCopy(sim.tex || TEX, 0), xp: (sim.xp || []).map(q => ({ name: q.name, tris: q.tris.slice(), mu: q.mu, rest: q.rest, solid: q.solid, count: q.count })),
-      sing: S.sing && S.sing.on ? JSON.parse(JSON.stringify(S.sing)) : null, foam: plainCopy(sim.foam, 0), hum: sim.hum ? Object.assign({}, sim.hum) : null, pillRH: sim.pillRH, ctrl: c, rpm: S.rpm,
+      sing: S.sing && S.sing.on ? JSON.parse(JSON.stringify(S.sing)) : null, knobs: S.knobs && (S.knobs.top || S.knobs.bottom) ? JSON.parse(JSON.stringify(S.knobs)) : null, foam: plainCopy(sim.foam, 0), hum: sim.hum ? Object.assign({}, sim.hum) : null, pillRH: sim.pillRH, ctrl: c, rpm: S.rpm,
       soft: { rpm: S.rpm, vib: { on: S.vib.on, freq: S.vib.freq, accel_g: S.vib.accel_g }, ctrl: c } };
   }
   function specEncode(o) {
@@ -4057,96 +4138,164 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
 })();
 </script>
 <script>
-/* FoamFeed UI organiser: groups each panel heading and its controls into a collapsible card (open/closed state kept in
-   this browser), orders them by how often they are used, tucks rarely-touched settings into sub-groups, adds a
-   settings search and a notes toggle. Pure layout: every control keeps its id and behaviour. */
+/* FoamFeed UI organiser (Engineering side). Left panel = three tabs:
+     💊 Per pill (software)   what the cartridge firmware can change; saved per dispenser, tuned per pill
+     🔧 Machine (hardware)    the physical design; shared by every cartridge in the bank
+     🌡 Environment           room / chamber humidity
+   Each tab holds collapsible cards in workflow order. Settings are regrouped by what they act on (the markup mixes some
+   software and hardware settings in one section). Pure layout: every control keeps its id and behaviour.
+   Right panel: results, then tools. Open/closed state and the chosen tab are kept in this browser. */
 (function () {
-  const $ = id => document.getElementById(id), KEY = 'ffUI1';
+  const $ = id => document.getElementById(id), KEY = 'ffUI2';
   let st = {}; try { st = JSON.parse(localStorage.getItem(KEY) || '{}'); } catch (e) {}
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) {} };
   const toast = $('ffToast'); if (toast) document.body.appendChild(toast);
-  { const css = document.createElement('style'); css.textContent = '@media (max-width:820px){#uiFind{font-size:16px!important}}'; document.head.appendChild(css); }   // iOS zooms on inputs under 16px
+  { const css = document.createElement('style'); css.textContent = `@media (max-width:820px){#uiFind{font-size:16px!important}}
+#uiTabs{display:flex;gap:4px;margin:6px 0 2px}#uiTabs button{flex:1;padding:7px 4px;font-size:12px;line-height:1.25;border-radius:7px;opacity:.7}
+#uiTabs button.on{opacity:1;outline:2px solid #5aa9ff;font-weight:600}#uiTabs small{display:block;font-weight:400;opacity:.75;font-size:10.5px}
+#uiTabHint{font-size:11.5px;opacity:.8;margin:2px 2px 8px;line-height:1.35}.sec.tabOff{display:none}#uiTabs b.n{font-size:10px;opacity:.8}`;
+    document.head.appendChild(css); }   // iOS zooms on inputs under 16px
   const setOpen = (sec, o) => { sec.classList.toggle('open', o); const h = sec.querySelector('.sech'); if (h) h.setAttribute('aria-expanded', String(o)); };
-  // natural first-time workflow: 1 choose pills -> 2 run it -> 3 change the machine -> 4 environment; right side: results, then tools
-  const ORDER = { L: ['Pills', 'Dispenser bank', 'Sensors & feed control', 'Drive', 'Vibration (speaker)', 'Machine model', 'Geometry', 'Foam belts', 'Belt layout', 'Hopper throat', 'Singulator (bump at the entry)', 'Belt texture', 'Imported parts', 'Humidity (chamber)'],
-                  R: ['Dispensing', 'Pill loads', 'Belts', 'Dust', 'Tack', 'Trial runner', 'View', 'Simulation'] };
-  const OPEN = new Set(['Pills', 'Sensors & feed control', 'Dispensing']);
-  // step headers shown above the first card of each group, and plain-language card names (internal keys unchanged)
-  const STEP = { 'Pills': '1 · What to dispense', 'Dispenser bank': '2 · Run it',  'Machine model': '3 · Machine design', 'Imported parts': '4 · Extra parts (manifold, collector…)', 'Humidity (chamber)': '5 · Environment', 'Dispensing': 'Results', 'Trial runner': 'Tools' };
-  const NAME = { 'Pills': 'Pills', 'Dispenser bank': 'Dispenser bank (up to 32)', 'Sensors & feed control': 'Dispense control & sensors', 'Drive': 'Belt speed', 'Vibration (speaker)': 'Vibrator (hopper shaker)', 'Machine model': 'Machine model (STEP assembly)', 'Geometry': 'Cam & container files', 'Foam belts': 'Foam (material, thickness)', 'Belt layout': 'Belt position & width', 'Hopper throat': 'Hopper throat (entry walls)', 'Singulator (bump at the entry)': 'Singulator knob', 'Belt texture': 'Belt surface texture', 'Imported parts': 'Import your own parts', 'Humidity (chamber)': 'Humidity', 'Dispensing': 'Dispensing results', 'Pill loads': 'Squeeze on pills', 'Belts': 'Foam wear', 'Dust': 'Dust', 'Tack': 'Stickiness (tack)', 'Trial runner': 'Timed trial', 'View': 'View options', 'Simulation': 'Save / load & accuracy' };
   const txt = id => { const e = $(id); return e ? (e.tagName === 'SELECT' ? (e.options[e.selectedIndex] || {}).text || '' : e.value != null && e.tagName === 'INPUT' ? e.value : e.textContent).trim() : ''; };
   const S_ = () => (window.__FF && window.__FF.S) || {};
-  const SUM = {
-    'Pills': () => { const p = S_().pill || {}; return `${p.shape || ''} ${p.shape === 'tablet' || p.shape === 'sphere' ? p.W : (p.L || '') + '×' + p.W} mm · ${txt('pMat').split(' (')[0]} · ${S_().count} pills`; },
-    'Drive': () => `${txt('rpm')} rpm`,
-    'Dispenser bank': () => { const n = +($('bkN').value || 1); return n > 1 ? `${n} dispensers` : 'single dispenser'; },
-    'Machine model': () => (txt('mdInfo').split('.')[0] || '').slice(0, 48),
-    'Imported parts': () => { const n = +($('xpSel').dataset.n || 0); return n ? `${n} part${n > 1 ? 's' : ''}` : 'none'; },
-    'Singulator (bump at the entry)': () => $('sgOn') && $('sgOn').checked ? `${txt('sgAxis').split(' ')[0]} r ${txt('sgR')} mm · μ ${txt('sgMu')}` : 'off',
-    'Sensors & feed control': () => txt('r_ct'),
-    'Vibration (speaker)': () => /ON/.test(txt('vibBtn')) ? `ON · ${txt('vibF')} Hz · ${txt('vibA')} g` : 'off',
-    'Foam belts': () => `${txt('foamType')} · ${txt('thick')} mm`,
-    'Belt layout': () => `${txt('geoW')} mm wide`,
-    'Hopper throat': () => $('thOn') && $('thOn').checked ? `custom ${txt('thW')} mm` : 'CAD',
-    'Belt texture': () => /^smooth/i.test(txt('texInfo')) ? 'smooth' : 'textured',
-    'Geometry': () => { const c = txt('camShape'); return (/pick/.test(c) ? 'CAD cam' : c) + (/original/i.test(txt('hopInfo')) || !txt('hopInfo') ? '' : ' · custom container'); },
-  };
-  const sections = [];
+
+  // 1) collect the markup sections (an <h2> and everything up to the next one)
+  const raw = { L: [], R: [] };
   for (const aside of document.querySelectorAll('#app > aside')) {
-    const side = aside.classList.contains('r') ? 'R' : 'L', secs = []; let cur = null;
+    const side = aside.classList.contains('r') ? 'R' : 'L'; let cur = null;
     for (const n of [...aside.childNodes]) {
-      if (n.nodeType === 1 && n.tagName === 'H2') { cur = { title: n.textContent.trim(), nodes: [] }; secs.push(cur); n.remove(); }
+      if (n.nodeType === 1 && n.tagName === 'H2') { cur = { title: n.textContent.trim(), nodes: [] }; raw[side].push(cur); n.remove(); }
       else if (cur) cur.nodes.push(n);
     }
-    const ord = ORDER[side]; secs.sort((a, b) => (ord.indexOf(a.title) + 1 || 99) - (ord.indexOf(b.title) + 1 || 99));
-    for (const c of secs) {
-      const sec = document.createElement('section'); sec.className = 'sec'; sec.dataset.t = c.title;
-      const h = document.createElement('button'); h.type = 'button'; h.className = 'sech'; h.innerHTML = '<span class="chev">▸</span><span class="ttl"></span><span class="sum"></span>'; h.querySelector('.ttl').textContent = NAME[c.title] || c.title;
-      if (STEP[c.title]) { const sh = document.createElement('div'); sh.className = 'stepH'; sh.textContent = STEP[c.title]; aside.appendChild(sh); }
-      const body = document.createElement('div'); body.className = 'secb'; for (const n of c.nodes) body.appendChild(n);
-      sec.append(h, body); aside.appendChild(sec);
-      const open = st[c.title] != null ? st[c.title] : OPEN.has(c.title); setOpen(sec, open);
-      h.onclick = () => { const o = !sec.classList.contains('open'); setOpen(sec, o); st[c.title] = o; save(); };
-      sections.push({ sec, side, title: c.title });
-    }
   }
-  // rarely-touched settings into sub-groups
-  function group(secTitle, label, firstId, lastId) {
-    const s = sections.find(x => x.title === secTitle); if (!s) return; const body = s.sec.querySelector('.secb');
-    const kids = [...body.children], top = el => { while (el && el.parentElement !== body) el = el.parentElement; return el; };
-    const a = top($(firstId)), b = top($(lastId)); if (!a || !b) return; const i = kids.indexOf(a), j = kids.indexOf(b); if (i < 0 || j < i) return;
-    const d = document.createElement('details'); d.className = 'grp'; d.innerHTML = '<summary></summary>'; d.firstChild.textContent = label;
-    body.insertBefore(d, a); for (const k of kids.slice(i, j + 1)) d.appendChild(k);
+  const srcBody = {}; for (const c of raw.L) { const b = document.createElement('div'); c.nodes.forEach(n => b.appendChild(n)); srcBody[c.title] = b; }
+  const topIn = (el, root) => { while (el && el.parentElement !== root) el = el.parentElement; return el; };
+  // (the markup sections are detached while cards are dealt, so look ids up inside them, not in the document)
+  const srcOf = id => { for (const t in srcBody) { const e = srcBody[t].querySelector('#' + CSS.escape(id)); if (e) return { t, el: topIn(e, srcBody[t]) }; } return null; };
+  // the top-level blocks holding these ids (in the given order), or everything from block a to block b
+  function take(ids) { const out = []; for (const id of ids) { const s = srcOf(id); if (s && s.el && !out.includes(s.el)) out.push(s.el); } return out; }
+  function span(a, b) { const s = srcOf(a), e = srcOf(b); if (!s || !e || s.t !== e.t) return take([a, b]); const kids = [...srcBody[s.t].children], i = kids.indexOf(s.el), j = kids.indexOf(e.el); return i < 0 || j < i ? [] : kids.slice(i, j + 1); }
+  const rest = t => srcBody[t] ? [...srcBody[t].childNodes].filter(n => n.nodeType === 1 && !(n.classList && n.classList.contains('bkScope'))) : [];
+  const sub = (label, nodes) => { const d = document.createElement('details'); d.className = 'grp'; d.innerHTML = '<summary></summary>'; d.firstChild.textContent = label; nodes.forEach(n => n && d.appendChild(n)); return d; };
+  const scopeNote = () => { const d = document.createElement('div'); d.className = 'bkScope note'; d.style.display = 'none'; return d; };   // "settings for dispenser #k only" (filled by the bank code)
+
+  // 2) cards: built in this order, so later rest() calls get only what is left
+  const SW = 'sw', HW = 'hw', ENV = 'env', CARDS = [];
+  // nodes move into the card's body right away, so later take()/rest() calls no longer see them
+  const card = (key, tab, title, nodes, open) => { const body = document.createElement('div'); body.className = 'secb'; for (const n of nodes) if (n) body.appendChild(n); CARDS.push({ key, tab, title, body, open }); };
+  // --- software: per dispenser, tuned per pill
+  { const phys = span('pFri', 'pRest'), nodes = rest('Pills').filter(n => !phys.includes(n)), cnt = srcOf('count'), at = cnt ? nodes.indexOf(cnt.el) : nodes.length;
+    if (phys.length) nodes.splice(at < 0 ? nodes.length : at, 0, sub('Surface & physics (friability, tack, density, friction, bounce)', phys));
+    card('pill', SW, 'Pill in this cartridge', nodes, true); }
+  card('bank', SW, 'Dispenser bank (which cartridge you are tuning)', rest('Dispenser bank'));
+  { const sc = srcBody['Sensors & feed control'] && srcBody['Sensors & feed control'].querySelector('.bkScope');
+    card('dispense', SW, 'Dispense (run it)', [sc, ...take(['ctMode', 'btnLogic', 'ctN', 'btnFeed', 'rejBox', 'r_ct'])].filter(Boolean), true); }
+  { const sc = srcBody['Drive'] && srcBody['Drive'].querySelector('.bkScope');
+    card('speed', SW, 'Belt speed & feed timing', [sc || scopeNote(), ...take(['rpm', 'ctDelay', 'ctRamp', 'ctTimeout', 'ctGap'])]); }
+  { const sc = srcBody['Vibration (speaker)'] && srcBody['Vibration (speaker)'].querySelector('.bkScope');
+    card('vib', SW, 'Vibrator (hopper shaker)', [sc || scopeNote(), ...rest('Vibration (speaker)'), ...take(['ctVib', 'ctVibS1'])]); }
+  card('backup', SW, 'Back-up after each pill', [scopeNote(), ...take(['ctBack', 'ctBackMm', 'ctBackV'])]);
+  card('gate', SW, 'Exit gate (servo timing)', [scopeNote(), ...span('gtOpenOn', 'r_gate')]);
+  card('safety', SW, 'Safety bar & knob stops (sized to the pill)', [scopeNote(), ...span('sfOn', 'r_safety'), ...take(['knAuto', 'knK', 'knClear'])]);
+  card('checks', SW, 'Double-feed checks (S1 length, calibration, retries)', [scopeNote(), ...take(['pbOn', 'pbCal']), ...span('pbTol', 'r_probe')]);
+  // --- hardware: the physical machine, shared by every cartridge
+  card('model', HW, 'Machine model (STEP assembly)', rest('Machine model'));
+  card('layout', HW, 'Belt position & width', rest('Belt layout'));
+  card('foam', HW, 'Foam belts (material, thickness)', rest('Foam belts'));
+  card('tex', HW, 'Belt surface texture', rest('Belt texture'));
+  card('drive', HW, 'Drive train (cams, tire, gear backlash)', [...take(['camPhase', 'camBump', 'ctLash']), ...span('geoCam', 'camInfo')]);
+  card('container', HW, 'Container & hopper throat', [...span('geoHop', 'hopInfo'), ...rest('Hopper throat')]);
+  card('sing', HW, 'Singulator bump (entry peg)', rest('Singulator (bump at the entry)'));
+  card('knobs', HW, 'Singulator knobs (front-cover holes)', rest('Singulator knobs (front-cover holes)'));
+  card('sensors', HW, 'Sensors S1–S3 (position, beam, timing)', [...span('snSel', 'snEdge'), ...rest('Sensors & feed control').filter(n => n.tagName === 'SMALL')]);
+  card('xp', HW, 'Import your own parts', rest('Imported parts'));
+  card('hum', ENV, 'Humidity (room & chamber)', rest('Humidity (chamber)'), true);
+  // leftovers: Geometry's intro / extra details join the drive-train card; anything else (future markup) gets its own
+  // hardware card rather than vanishing
+  { const d = CARDS.find(c => c.key === 'drive'); rest('Geometry').forEach(n => d.body.appendChild(n)); }
+  for (const t in srcBody) { const left = rest(t); if (left.length) card('x_' + t, HW, t, left); }
+
+  // 3) build
+  const left = document.querySelector('#app > aside:not(.r)'), right = document.querySelector('#app > aside.r'), sections = [];
+  function build(aside, side, c) {
+    const sec = document.createElement('section'); sec.className = 'sec'; sec.dataset.t = c.key; if (c.tab) sec.dataset.tab = c.tab;
+    const h = document.createElement('button'); h.type = 'button'; h.className = 'sech'; h.innerHTML = '<span class="chev">▸</span><span class="ttl"></span><span class="sum"></span>'; h.querySelector('.ttl').textContent = c.title;
+    let body = c.body; if (!body) { body = document.createElement('div'); body.className = 'secb'; for (const n of c.nodes) if (n) body.appendChild(n); }
+    sec.append(h, body); aside.appendChild(sec);
+    setOpen(sec, st[c.key] != null ? st[c.key] : !!c.open);
+    h.onclick = () => { const o = !sec.classList.contains('open'); setOpen(sec, o); st[c.key] = o; save(); };
+    sections.push({ sec, side, key: c.key, title: c.title, tab: c.tab, open: !!c.open });
   }
-  group('Pills', 'Surface & physics (density, friction, bounce)', 'pDen', 'pRest');
-  group('Sensors & feed control', 'Feed timing (stop delay, ramp, backlash, timeout, gap)', 'ctDelay', 'ctVib');
-  group('Sensors & feed control', 'Gate (servo slide gate)', 'gtOpenOn', 'r_gate');
-  group('Sensors & feed control', 'Double-feed protection (S1 length & gap check)', 'pbOn', 'r_probe');
-  group('Sensors & feed control', 'Back up after each pill', 'ctBack', 'ctBackV');
-  group('Sensors & feed control', 'Sensor setup (S1–S3: position, beam, timing)', 'snSel', 'snEdge');
-  // toolbar: search + expand/collapse + notes
-  const left = document.querySelector('#app > aside:not(.r)'), bar = document.createElement('div'); bar.id = 'uiTools';
-  bar.innerHTML = '<input id="uiFind" type="search" placeholder="Find a setting…" aria-label="find a setting"><button id="uiOpen" title="open every section" aria-label="open every section">⊞</button><button id="uiClose" title="close every section" aria-label="close every section">⊟</button><button id="uiNotes" title="show / hide the explanation notes" aria-label="show or hide the explanation notes">ⓘ</button>';
-  left.insertBefore(bar, left.firstChild);
-  const setAll = o => { for (const x of sections) { setOpen(x.sec, o); st[x.title] = o; } save(); };
+  for (const c of CARDS) build(left, 'L', c);
+  const RORDER = ['Dispensing', 'Pill loads', 'Belts', 'Dust', 'Tack', 'Trial runner', 'View', 'Simulation'];
+  const RNAME = { 'Dispensing': 'Dispensing results', 'Pill loads': 'Squeeze on pills', 'Belts': 'Foam wear', 'Dust': 'Dust', 'Tack': 'Stickiness (tack)', 'Trial runner': 'Timed trial', 'View': 'View options', 'Simulation': 'Save / load, defaults & accuracy' };
+  raw.R.sort((a, b) => (RORDER.indexOf(a.title) + 1 || 99) - (RORDER.indexOf(b.title) + 1 || 99));
+  for (const c of raw.R) build(right, 'R', { key: 'R_' + c.title, title: RNAME[c.title] || c.title, nodes: c.nodes, open: c.title === 'Dispensing' });
+  for (const [k, label] of [['R_Dispensing', 'Results'], ['R_Trial runner', 'Tools']]) { const s = sections.find(x => x.key === k); if (s) { const hd = document.createElement('div'); hd.className = 'stepH'; hd.textContent = label; right.insertBefore(hd, s.sec); } }
+
+  // 4) toolbar (search, open / close all, notes) + tabs
+  const TABS = [[SW, '💊 Per pill', 'software · this cartridge'], [HW, '🔧 Machine', 'hardware · every cartridge'], [ENV, '🌡 Environment', 'room & chamber']];
+  const HINT = { sw: 'What the cartridge firmware can change — saved per dispenser, so each pill keeps its own. Find good values with 🎯 Feed tuner; make them everyone\'s with ⭐ Export as default (Save / load card, right).',
+    hw: 'The physical machine. These affect every cartridge in the bank, and on the real machine they mean a part change.', env: 'Air humidity in the room and inside the chamber (gel capsules get tacky in humid air).' };
+  const bar = document.createElement('div'); bar.id = 'uiTools';
+  bar.innerHTML = '<input id="uiFind" type="search" placeholder="Find a setting (all tabs)…" aria-label="find a setting"><button id="uiOpen" title="open every card on this tab" aria-label="open every card">⊞</button><button id="uiClose" title="close every card on this tab" aria-label="close every card">⊟</button><button id="uiNotes" title="show / hide the explanation notes" aria-label="show or hide the explanation notes">ⓘ</button>';
+  const tabs = document.createElement('div'); tabs.id = 'uiTabs'; tabs.setAttribute('role', 'tablist');
+  tabs.innerHTML = TABS.map(([k, a, b]) => `<button type="button" role="tab" data-tab="${k}">${a} <b class="n"></b><small>${b}</small></button>`).join('');
+  const hint = document.createElement('div'); hint.id = 'uiTabHint';
+  left.insertBefore(hint, left.firstChild); left.insertBefore(tabs, hint); left.insertBefore(bar, tabs);
+  let tab = TABS.some(t => t[0] === st.__tab) ? st.__tab : SW;
+  function showTab(k) { tab = k; st.__tab = k; save();
+    for (const b of tabs.children) { const on = b.dataset.tab === k; b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); }
+    for (const x of sections) if (x.side === 'L') x.sec.classList.toggle('tabOff', x.tab !== k); hint.textContent = HINT[k]; }
+  const setAll = o => { for (const x of sections) if (x.side === 'L' && x.tab === tab) { setOpen(x.sec, o); st[x.key] = o; } save(); };
   $('uiOpen').onclick = () => setAll(true); $('uiClose').onclick = () => setAll(false);
   if (st.__notes === false || st.__notes == null) document.body.classList.add('nonotes');
   $('uiNotes').onclick = () => { const off = document.body.classList.toggle('nonotes'); st.__notes = !off; save(); };
+  // search runs across every tab; tab buttons show how many cards matched there
   $('uiFind').oninput = () => {
-    const q = $('uiFind').value.trim().toLowerCase();
+    const q = $('uiFind').value.trim().toLowerCase(), cnt = {};
     for (const x of sections) {
       const body = x.sec.querySelector('.secb');
-      if (!q) { x.sec.classList.remove('ff-hide'); setOpen(x.sec, st[x.title] != null ? st[x.title] : OPEN.has(x.title)); body.querySelectorAll('.ff-hide').forEach(e => e.classList.remove('ff-hide')); continue; }
-      const tmatch = (x.title + ' ' + (NAME[x.title] || '')).toLowerCase().includes(q); let any = tmatch;
+      if (!q) { x.sec.classList.remove('ff-hide'); setOpen(x.sec, st[x.key] != null ? st[x.key] : x.open); body.querySelectorAll('.ff-hide').forEach(e => e.classList.remove('ff-hide')); continue; }
+      const tmatch = x.title.toLowerCase().includes(q); let any = tmatch;
       body.querySelectorAll('.row, .btns').forEach(r => { const hit = tmatch || (r.textContent + ' ' + [...r.querySelectorAll('[title]')].map(e => e.title).join(' ')).toLowerCase().includes(q); r.classList.toggle('ff-hide', !hit); if (hit) { any = true; const d = r.closest('details'); if (d) d.open = true; } });
-      x.sec.classList.toggle('ff-hide', !any); setOpen(x.sec, any);
+      x.sec.classList.toggle('ff-hide', !any); setOpen(x.sec, any); if (any && x.tab) cnt[x.tab] = (cnt[x.tab] || 0) + 1;
     }
+    for (const b of tabs.children) b.querySelector('.n').textContent = q && cnt[b.dataset.tab] ? `(${cnt[b.dataset.tab]})` : '';
+    if (q) { for (const x of sections) if (x.side === 'L') x.sec.classList.remove('tabOff'); hint.textContent = 'Matches from every tab:'; } else showTab(tab);
   };
-  // one-line summaries on closed cards
+  tabs.onclick = e => { const b = e.target.closest('button[data-tab]'); if (!b) return; if ($('uiFind').value) { $('uiFind').value = ''; $('uiFind').oninput(); } showTab(b.dataset.tab); };
+  showTab(tab);
+
+  // 5) one-line summaries on closed cards
+  const on = id => !!($(id) && $(id).checked);
+  const SUM = {
+    pill: () => { const p = S_().pill || {}; return `${p.shape || ''} ${p.shape === 'tablet' || p.shape === 'sphere' ? p.W : (p.L || '') + '×' + p.W} mm · ${txt('pMat').split(' (')[0]} · ${S_().count} pills`; },
+    bank: () => { const n = +($('bkN').value || 1); return n > 1 ? `${n} dispensers` : 'single dispenser'; },
+    dispense: () => txt('r_ct'),
+    speed: () => `${txt('rpm')} rpm · stop delay ${txt('ctDelay')} ms · ramp ${txt('ctRamp')} ms`,
+    vib: () => /ON/.test(txt('vibBtn')) ? `ON · ${txt('vibF')} Hz · ${txt('vibA')} g` : 'off',
+    backup: () => on('ctBack') ? `${txt('ctBackMm')} mm at ${txt('ctBackV')} mm/s` : 'off',
+    gate: () => `opens: ${txt('gtOpenOn')}`,
+    safety: () => (on('sfOn') ? 'safety bar on' : 'safety bar off') + (S_().knobs && (S_().knobs.top || S_().knobs.bottom) ? ` · knob stop ${$('knAuto') && $('knAuto').value === '1' ? txt('knK') + ' × pill width' : txt('knClear') + ' mm'}` : ''),
+    checks: () => `S1 check ${on('pbOn') ? 'on' : 'off'} · ${txt('pbCal') || 3} calibration pills · ${txt('pbTries')} retries`,
+    model: () => (txt('mdInfo').split('.')[0] || '').slice(0, 48),
+    layout: () => `${txt('geoW')} mm wide`,
+    foam: () => `${txt('foamType')} · ${txt('thick')} mm`,
+    tex: () => /^smooth/i.test(txt('texInfo')) ? 'smooth' : 'textured',
+    drive: () => { const c = txt('camShape'); return (/pick/.test(c) ? 'CAD cam' : c) + ` · backlash ${txt('ctLash')}°`; },
+    container: () => (on('thOn') ? `custom throat ${txt('thW')} mm` : 'CAD throat') + (/original/i.test(txt('hopInfo')) || !txt('hopInfo') ? '' : ' · custom container'),
+    sing: () => on('sgOn') ? `${txt('sgAxis').split(' ')[0]} r ${txt('sgR')} mm · μ ${txt('sgMu')}` : 'off',
+    knobs: () => { const t = on('knTop'), b = on('knBot'); return t || b ? [t && 'top', b && 'bottom'].filter(Boolean).join(' + ') + ` · link ${txt('knLink')}` : 'off'; },
+    sensors: () => 'S1 probe · S2 exit · S3 gate',
+    xp: () => { const n = +(($('xpSel') || {}).dataset || {}).n || 0; return n ? `${n} part${n > 1 ? 's' : ''}` : 'none'; },
+    hum: () => `room ${txt('hmAmb')} % · chamber ${txt('hmDes')} %`,
+  };
   function sums() { for (const x of sections) { if (x.sec.classList.contains('open')) continue; let t = '';
-      try { t = SUM[x.title] ? SUM[x.title]() : (() => { const kv = x.sec.querySelector('.kv'); if (!kv) return ''; const b = kv.querySelector('b'), sp = kv.querySelector('span'); return b && sp && sp.textContent ? `${b.textContent} ${sp.textContent}` : ''; })(); } catch (e) {}
+      try { t = SUM[x.key] ? SUM[x.key]() : (() => { const kv = x.sec.querySelector('.kv'); if (!kv) return ''; const b = kv.querySelector('b'), sp = kv.querySelector('span'); return b && sp && sp.textContent ? `${b.textContent} ${sp.textContent}` : ''; })(); } catch (e) {}
       x.sec.querySelector('.sum').textContent = t || ''; } }
   sums(); setInterval(sums, 500);
+  window.FFUI = { showTab, cards: () => sections.map(x => ({ key: x.key, tab: x.tab || 'right', title: x.title, rows: x.sec.querySelectorAll('.row').length })) };
 })();
 </script>
 <script>
