@@ -2772,6 +2772,31 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
       const a = A[0][3] / A[0][0], b = A[1][3] / A[1][1]; if (!(Math.abs(a) < 20 && Math.abs(b) < 20)) break; cx += a / 2; cv += b / 2; }
     const uc = CAD.worm ? CAD.worm.c[1] : 0; return [cx, uc, cv];
   }
+  // Worm-wheel clocking: a model can carry the two 20-tooth wheels clocked so one of them has a tooth tip ON a worm thread
+  // crest (Mark 2: the wheel on cam A, 0.5 tooth off) - it then turns in step with the worm but visibly un-meshed. For each
+  // wheel: tooth-tip phase (circle of tips around its shaft) vs the worm's thread crests on that side of the worm, both at
+  // the contact line through the two axes; returns the extra rotation (rad, +about EV) that drops the tooth into the groove.
+  function partVerts(p) { let v = p.vArr; if (!v && p.v) { const bin = atob(p.v), u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i); v = new Float32Array(u8.buffer); } return v; }
+  function gearClock(rot) {
+    const gp = CAD.parts.find(q => q.rot === rot), wp = CAD.parts.find(q => q.role === 'worm'), wc = wormCentre(); if (!gp || !wp || !wc) return 0;
+    const N = (sim && sim.P && sim.P.wormRatio) || 20, gv = partVerts(gp), wv = partVerts(wp); if (!gv || !wv) return 0;
+    const loc = (v, i) => { const d0 = v[i] - OM[0], d1 = v[i + 1] - OM[1], d2 = v[i + 2] - OM[2]; return [d0 * EX[0] + d1 * EX[1] + d2 * EX[2], d0 * EU[0] + d1 * EU[1] + d2 * EU[2], d0 * EV[0] + d1 * EV[1] + d2 * EV[2]]; };
+    const cx = rot === 'gearA' ? CAD.cam.cx : (CAD.cam.cxB ?? (CAD.frame.xb || 22.99) - CAD.cam.cx), cu = rot === 'gearA' ? CAD.cam.cu : (CAD.cam.cuB ?? CAD.cam.cu);
+    let rt = 0; for (let i = 0; i < gv.length; i += 3) { const q = loc(gv, i); rt = Math.max(rt, Math.hypot(q[0] - cx, q[1] - cu)); }
+    const P = TAU / N; let s = 0, c = 0;
+    for (let i = 0; i < gv.length; i += 3) { const q = loc(gv, i); if (Math.hypot(q[0] - cx, q[1] - cu) < 0.985 * rt) continue; const a = Math.atan2(q[1] - cu, q[0] - cx) / P * TAU; s += Math.sin(a); c += Math.cos(a); }
+    const ph = Math.atan2(s, c) / TAU * P, side = wc[0] > cx ? 1 : -1, al = side > 0 ? 0 : PI;
+    const lead = TAU * rt / (N + 2), Rp = N * lead / TAU;   // tip radius = pitch radius + one module (lead / pi)
+    let ta = ph + Math.round((al - ph) / P) * P; const uT = cu + Rp * Math.sin(ta);   // tooth nearest the contact line
+    let rw = 0; for (let i = 0; i < wv.length; i += 3) { const q = loc(wv, i); rw = Math.max(rw, Math.hypot(q[0] - wc[0], q[2] - wc[2])); }
+    let s2 = 0, c2 = 0; for (let i = 0; i < wv.length; i += 3) { const q = loc(wv, i), dx = q[0] - wc[0], dv = q[2] - wc[2];
+      if (Math.hypot(dx, dv) < 0.97 * rw || Math.sign(dx) !== -side || Math.abs(dv) > 0.25 * Math.abs(dx)) continue; const a = q[1] / lead * TAU; s2 += Math.sin(a); c2 += Math.cos(a); }
+    if (!s2 && !c2) return 0;
+    const crest = Math.atan2(s2, c2) / TAU * lead; let e = uT - (crest + lead / 2); e -= Math.round(e / lead) * lead;   // tooth should sit mid-groove
+    const da = -e / (Rp * Math.cos(ta)), ex = [EX[1] * EU[2] - EX[2] * EU[1], EX[2] * EU[0] - EX[0] * EU[2], EX[0] * EU[1] - EX[1] * EU[0]];
+    return (ex[0] * EV[0] + ex[1] * EV[1] + ex[2] * EV[2] > 0 ? 1 : -1) * da;   // angle in the (x,u) plane -> rotation about +EV
+  }
+  let gearDA = 0, gearDB = 0, gearKey = null;
   let wormP = (() => { const c = wormCentre(); return c ? wpt(c[0], c[1], c[2]) : wpt(11.5, 0, 0); })();
   // a new machine model moves the conveyor frame: re-derive everything the renderer caches from it
   function refreshFrame() { F = CAD.frame; OM = F.O; EX = F.ex; EU = F.eu; EV = F.ev; const xb = F.xb || 22.99;
@@ -2939,7 +2964,9 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     // wheels on the cam shafts. One wheel turn = 20 worm turns; for the wheels to turn as the shafts do (A +theta about
     // EV, B -theta) the RH worm must turn -20*theta about +EU. The wheels follow the shaft angle (no cam-B phase offset:
     // that offset is how the lobe is clocked on its shaft, the gear stays meshed with the worm).
-    let MGB = m4.axisAngleAbout(EV, -sim.theta, pivB);
+    if (gearKey !== CAD.parts) { gearKey = CAD.parts; gearDA = gearClock('gearA'); gearDB = gearClock('gearB'); }
+    const MGA = m4.axisAngleAbout(EV, thA + gearDA, pivA);
+    let MGB = m4.axisAngleAbout(EV, -sim.theta + gearDB, pivB);
     // idler bearings: the outer race turns with the belt's inner face (no slip, belt travel S over the 5 mm race radius);
     // the balls orbit with the cage at r_outer_contact / (2 r_pitch) = 4.3 / 6 of the race speed; inner race sits on the axle
     const MR = [], MBl = [];
@@ -2955,7 +2982,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
       const d0 = Math.atan2(L.p2[1] - L.pz, L.p2[0] - L.p1y), d1 = Math.atan2(q2z - L.pz, q2y - q1y);
       MRd = m4.axisAngleAbout([1, 0, 0], d1 - d0, [0, L.p1y, L.pz]); MRd[13] += off; }
     let MSf = I; if (sim.safety) { MSf = m4.ident(); MSf[13] = sim.safety.off * 1e3; }
-    for (const p of parts) { if (p.role === 'hopper' || p.role === 'throat' || p.role === 'shell' || p.role === 'block') continue; const M = p.rot === 'crank' ? MCr : p.rot === 'gate' ? MGt : p.rot === 'safety' ? MSf : p.rot === 'rod' ? MRd : p.kind === 'race' ? MR[p.idler] : p.kind === 'ball' ? MBl[p.idler] : p.rot === 'camA' || p.rot === 'gearA' ? MA : p.rot === 'camB' ? MB : p.rot === 'gearB' ? MGB : p.role === 'worm' ? MW : I; draw(p.mesh, M, ROLECOL[p.role] || ROLECOL.static, 1, true); }
+    for (const p of parts) { if (p.role === 'hopper' || p.role === 'throat' || p.role === 'shell' || p.role === 'block') continue; const M = p.rot === 'crank' ? MCr : p.rot === 'gate' ? MGt : p.rot === 'safety' ? MSf : p.rot === 'rod' ? MRd : p.kind === 'race' ? MR[p.idler] : p.kind === 'ball' ? MBl[p.idler] : p.rot === 'camA' ? MA : p.rot === 'gearA' ? MGA : p.rot === 'camB' ? MB : p.rot === 'gearB' ? MGB : p.role === 'worm' ? MW : I; draw(p.mesh, M, ROLECOL[p.role] || ROLECOL.static, 1, true); }
     if (sim.ramp) { if (!rampGL || rampGL._src !== sim.ramp) { if (rampGL) freeMesh(rampGL); rampGL = mkMesh(sim.ramp.v, sim.ramp.t, null, null, false); rampGL._src = sim.ramp; } draw(rampGL, I, ROLECOL.plate, 1, true); }   // hopper -> plate ramp
     updateBelts(); draw(beltMesh[0], I, [1, 1, 1], 1, true); draw(beltMesh[1], I, [1, 1, 1], 1, true);
     // pills
