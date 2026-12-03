@@ -1138,7 +1138,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   }
   const _g = { th: 0 };
   function bAt(arr, tb, jf, fi) {
-    const j0 = Math.floor(jf) % tb.nth, j1 = (j0 + 1) % tb.nth, fr = jf - Math.floor(jf);
+    const nth = tb.nth, fj = Math.floor(jf), j0 = fj >= 0 && fj < nth ? fj : fj % nth, j1c = j0 + 1, j1 = j1c >= 0 && j1c < nth ? j1c : j1c % nth, fr = jf - fj;   // integer fast path of x % nth
     const i0 = Math.min(Math.floor(fi), tb.nu - 2), ff = fi - i0;
     const a = arr[j0 * tb.nu + i0] * (1 - ff) + arr[j0 * tb.nu + i0 + 1] * ff, c = arr[j1 * tb.nu + i0] * (1 - ff) + arr[j1 * tb.nu + i0 + 1] * ff;
     return a * (1 - fr) + c * fr;
@@ -1147,23 +1147,29 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   /* Belt surface texture: a painted tile (nq cells along the belt x nv across), repeated seamlessly around the loop.
      h[] holds the local surface height in metres: + = ridge/bump (raised foam), - = groove (foam cut away). */
   function texH(tx, q, v) {
-    let fq = ((q % tx.Lt) + tx.Lt) % tx.Lt / tx.Lt * tx.nq - 0.5, fv = v / tx.W * tx.nv - 0.5;
-    if (fv < 0) fv = 0; else if (fv > tx.nv - 1) fv = tx.nv - 1;
-    const q0 = Math.floor(fq), v0 = Math.min(Math.floor(fv), tx.nv - 2 < 0 ? 0 : tx.nv - 2), a = fq - q0, b = fv - v0;
-    const qa = ((q0 % tx.nq) + tx.nq) % tx.nq, qb = (qa + 1) % tx.nq, v1 = Math.min(v0 + 1, tx.nv - 1), H = tx.h;
-    return (H[qa * tx.nv + v0] * (1 - a) + H[qb * tx.nv + v0] * a) * (1 - b) + (H[qa * tx.nv + v1] * (1 - a) + H[qb * tx.nv + v1] * a) * b;
+    const Lt = tx.Lt, nq = tx.nq, nv = tx.nv;
+    let fq = pmod(q, Lt) / Lt * nq - 0.5, fv = v / tx.W * nv - 0.5;
+    if (fv < 0) fv = 0; else if (fv > nv - 1) fv = nv - 1;
+    const q0 = Math.floor(fq), v0 = Math.min(Math.floor(fv), nv - 2 < 0 ? 0 : nv - 2), a = fq - q0, b = fv - v0;
+    const qa = texWrap(q0, nq), qb = texWrap1(qa, nq), v1 = Math.min(v0 + 1, nv - 1), H = tx.h;
+    return (H[qa * nv + v0] * (1 - a) + H[qb * nv + v0] * a) * (1 - b) + (H[qa * nv + v1] * (1 - a) + H[qb * nv + v1] * a) * b;
   }
+  // ((q0 % nq) + nq) % nq for the integer cell index (q0 in [-1, nq-1] in practice); falls back to the original expression otherwise.
+  // Only differs as -0 vs 0 for q0 = -0, which is used solely as an array index (same element)
+  function texWrap(q0, nq) { return q0 >= 0 && q0 < nq ? q0 : (q0 === -1 && nq >= 1 ? nq - 1 : ((q0 % nq) + nq) % nq); }
+  function texWrap1(qa, nq) { const c = qa + 1; return c < nq ? c : c % nq; }   // (qa + 1) % nq, qa >= 0
   const GOLD = PI * (3 - Math.sqrt(5));
   // texture height + its exact slopes (piecewise bilinear) in one lookup: out = [h, dh/dq, dh/dv]
   function texHG(tx, q, v, out) {
-    let fq = ((q % tx.Lt) + tx.Lt) % tx.Lt / tx.Lt * tx.nq - 0.5, fv = v / tx.W * tx.nv - 0.5, clampV = false;
-    if (fv < 0) { fv = 0; clampV = true; } else if (fv > tx.nv - 1) { fv = tx.nv - 1; clampV = true; }
-    const q0 = Math.floor(fq), v0 = Math.min(Math.floor(fv), tx.nv - 2 < 0 ? 0 : tx.nv - 2), a = fq - q0, b = fv - v0;
-    const qa = ((q0 % tx.nq) + tx.nq) % tx.nq, qb = (qa + 1) % tx.nq, v1 = Math.min(v0 + 1, tx.nv - 1), H = tx.h;
-    const h00 = H[qa * tx.nv + v0], h10 = H[qb * tx.nv + v0], h01 = H[qa * tx.nv + v1], h11 = H[qb * tx.nv + v1];
+    const Lt = tx.Lt, nq = tx.nq, nv = tx.nv, W = tx.W;
+    let fq = pmod(q, Lt) / Lt * nq - 0.5, fv = v / W * nv - 0.5, clampV = false;
+    if (fv < 0) { fv = 0; clampV = true; } else if (fv > nv - 1) { fv = nv - 1; clampV = true; }
+    const q0 = Math.floor(fq), v0 = Math.min(Math.floor(fv), nv - 2 < 0 ? 0 : nv - 2), a = fq - q0, b = fv - v0;
+    const qa = texWrap(q0, nq), qb = texWrap1(qa, nq), v1 = Math.min(v0 + 1, nv - 1), H = tx.h;
+    const h00 = H[qa * nv + v0], h10 = H[qb * nv + v0], h01 = H[qa * nv + v1], h11 = H[qb * nv + v1];
     out[0] = (h00 * (1 - a) + h10 * a) * (1 - b) + (h01 * (1 - a) + h11 * a) * b;
-    out[1] = ((h10 - h00) * (1 - b) + (h11 - h01) * b) * tx.nq / tx.Lt;
-    out[2] = clampV ? 0 : ((h01 - h00) * (1 - a) + (h11 - h10) * a) * tx.nv / tx.W;
+    out[1] = ((h10 - h00) * (1 - b) + (h11 - h01) * b) * nq / Lt;
+    out[2] = clampV ? 0 : ((h01 - h00) * (1 - a) + (h11 - h10) * a) * nv / W;
   }
   function _sideHit(n) { for (let k = 0; k < n; k++) if (_ap[k * AP_S + 11] !== 0) return true; return false; }
   const AP_S = 15, _APN = 6000, _ap = new Float64Array(_APN * AP_S), _apg = new Float64Array(_APN), _qb = [1, 0, 0, 0], _axb = new Float64Array(9);
@@ -1210,18 +1216,60 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
      to h6; the integrator solves (M + dt^2 K6) du = dt F - dt^2 h6. Hard foam on a light pill has k*dt^2/m >> 1 (Shore 90 on a 7 mm round: ~10),
      where the old explicit update gained energy every step: squeezed pills jittered, bounced and spun up instead of being
      held still. Exact at rest (v = 0, F = 0 stays put); for soft foam the change is small. */
-  let _pk = 0, _pc = 0, _pS = 0, _pkS = 0, _kdt = 1e-4; const _J6 = new Float64Array(6), _u6c = new Float64Array(6);
+  const _pv = new Float64Array([0, 0, 0, 0, 1e-4]);   // [0] patch stiffness k, [1] patch damping c, [2] backing-stop force, [3] backing-stop k, [4] dt (typed array: no boxed-double writes)
+  const _u6c = new Float64Array(6);
   // patch with normal stiffness k, damping cd, body-frame Jacobian J = [n; r x n]; u = pill velocity (body frame, _u6c):
   // matrix gets (k + cd/dt) J J^T, the right side k J (J.u - v_surface.n)
   function kAdd(B, bi, k, n0, n1, n2, s0, s1, s2, vsn) {
-    const K = B.K6, o = bi * 21, J = _J6, U = _u6c; J[0] = n0; J[1] = n1; J[2] = n2; J[3] = s0; J[4] = s1; J[5] = s2; let c = 0;
-    const km = k + _pc / _kdt, vr = n0 * U[0] + n1 * U[1] + n2 * U[2] + s0 * U[3] + s1 * U[4] + s2 * U[5] - vsn, kv = k * vr;
-    for (let a = 0; a < 6; a++) { const ka = km * J[a]; for (let b = a; b < 6; b++) K[o + c++] += ka * J[b]; B.h6[bi * 6 + a] += kv * J[a]; }
+    const K = B.K6, o = bi * 21, U = _u6c;
+    const km = k + _pv[1] / _pv[4], vr = n0 * U[0] + n1 * U[1] + n2 * U[2] + s0 * U[3] + s1 * U[4] + s2 * U[5] - vsn, kv = k * vr;
+    const H6 = B.h6, oh = bi * 6;   // unrolled: same products, same per-element sums
+    let ka = km * n0; K[o] += ka * n0; K[o + 1] += ka * n1; K[o + 2] += ka * n2; K[o + 3] += ka * s0; K[o + 4] += ka * s1; K[o + 5] += ka * s2; H6[oh] += kv * n0;
+    ka = km * n1; K[o + 6] += ka * n1; K[o + 7] += ka * n2; K[o + 8] += ka * s0; K[o + 9] += ka * s1; K[o + 10] += ka * s2; H6[oh + 1] += kv * n1;
+    ka = km * n2; K[o + 11] += ka * n2; K[o + 12] += ka * s0; K[o + 13] += ka * s1; K[o + 14] += ka * s2; H6[oh + 2] += kv * n2;
+    ka = km * s0; K[o + 15] += ka * s0; K[o + 16] += ka * s1; K[o + 17] += ka * s2; H6[oh + 3] += kv * s0;
+    ka = km * s1; K[o + 18] += ka * s1; K[o + 19] += ka * s2; H6[oh + 4] += kv * s1;
+    ka = km * s2; K[o + 20] += ka * s2; H6[oh + 5] += kv * s2;
     B.kOn[bi] = 1;
   }
-  function kBody(B, bi, dt) { _kdt = dt; _qb[0] = B.q[bi * 4]; _qb[1] = B.q[bi * 4 + 1]; _qb[2] = B.q[bi * 4 + 2]; _qb[3] = B.q[bi * 4 + 3];
+  function kBody(B, bi, dt) { _pv[4] = dt; _qb[0] = B.q[bi * 4]; _qb[1] = B.q[bi * 4 + 1]; _qb[2] = B.q[bi * 4 + 2]; _qb[3] = B.q[bi * 4 + 3];
     qconjv(_qb, B.vx[bi], B.vy[bi], B.vz[bi], _r3); _u6c[0] = _r3[0]; _u6c[1] = _r3[1]; _u6c[2] = _r3[2];
     qconjv(_qb, B.wx[bi], B.wy[bi], B.wz[bi], _r3); _u6c[3] = _r3[0]; _u6c[4] = _r3[1]; _u6c[5] = _r3[2]; }
+  // one foam "spring" per surface patch (hoisted out of foamContact: no closure per call). Inputs _P*, sums _a* are set/read by foamContact.
+  let _Pcl, _Pci, _Pcv, _Ph = 0, _Pf, _Pvn = 0, _PtireK = 0, _Pbulge = 0, _Pdvc = 0, _PT, _PP, _Pdt = 0, _PdArr, _PdOn = false, _PsA = 0, _PcellA = 0, _Pdent, _Ptch, _PwearX = 1;
+  const _acc = new Float64Array(7);   // patch sums: 0 Fn, 1 Fv, 2 epsAcc, 3 nAct, 4 a2, 5 pMax, 6 thA (typed array: no boxed-double writes)
+  // bit-identical to ((x % p) + p) % p without the fmod calls in the common case (b - p is exact for p <= b < 2p: Sterbenz); checked by pmod_test.js
+  function pmod(x, p) { const a = (x >= 0 ? x < p : x > -p) ? x : x % p, b = a + p; return b < p ? b : (b < 2 * p ? b - p : b % p); }
+  function foamPatch(dloc, qq, vv, dA, hT) {
+    const cl = _Pcl, ci = _Pci, cv = _Pcv, h = _Ph, f = _Pf, dvc = _Pdvc;
+    qq = pmod(qq, cl.perim); let iq = Math.floor(qq / cl.dq); if (iq >= cl.nq) iq = cl.nq - 1; let iv = Math.floor(vv / dvc); if (iv < 0) iv = 0; if (iv >= cl.nv) iv = cl.nv - 1;
+    const c = iq * cl.nv + iv, ep = ci[c] + cv[c];
+    let dEff = dloc - h * ep; if (dEff <= 0) return 0;
+    const hl = Math.max(0.25 * h, h + hT) * (1 - ep);
+    // compliant drive-wheel tire behind the belt (only where the wheel actually backs it): the tire and the foam are
+    // springs in series, so part of the squeeze goes into the tire. The tire can give at most as far as the wheel is
+    // pushing the belt out (then the belt rests on its normal rigid backing)
+    const tireK = _PtireK, bulge = _Pbulge;
+    if (tireK > 0 && bulge > 0) { let lo = Math.max(0, dEff - bulge), hi = dEff;
+      if (foamStress(lo / hl, f) < tireK * (dEff - lo)) { for (let it = 0; it < 18; it++) { const m = 0.5 * (lo + hi); if (foamStress(m / hl, f) < tireK * (dEff - m)) lo = m; else hi = m; } }
+      dEff = lo; if (dEff <= 0) return 0; }
+    let e = dEff / hl, stop = 0; if (e > 0.95) { stop = dEff - 0.95 * hl; e = 0.95; }
+    const edot = -_Pvn / hl, P = _PP, T = _PT;
+    const th = edot >= 0 ? 0 : Math.tanh(edot / 5), fs = foamStress(e, f);
+    const hy = 1 - f.H * Math.max(0, -th), sgm = fs * hy;
+    _acc[1] += f.E * f.tauV * edot * dA;
+    const kS = stop > 0 ? STOP_X * P.contactFreq * P.contactFreq * T.mass * dA / Math.max(T.surfArea * 0.25, dA) : 0;   // rigid backing once the foam is crushed flat
+    const dF = sgm * dA + kS * stop; _pv[0] = (stop > 0 ? 0 : foamTangent(e, f) * hy * dA / hl); _pv[2] = kS * stop; _pv[3] = kS;
+    _pv[1] = (f.E * f.tauV + (edot < 0 ? fs * f.H / 5 * (1 - th * th) : 0)) * dA / hl;   // d(force)/d(closing speed): viscous + unloading hysteresis
+    _acc[0] += dF; _acc[2] += e * dA; _acc[3] += dA; _acc[4] += dA / PI; if (dF > _acc[5] * dA) _acc[5] = dF / dA;
+    const dArr = _PdArr, cellA = _PcellA, dt = _Pdt;
+    if (_PdOn && dArr[c] > 0) { _acc[6] += dustCover(dArr[c], cellA, _PsA) * dA; if (e > 0.02) dArr[c] -= dArr[c] * DUST_PICK * dt * (dA < cellA ? dA / cellA : 1); }   // pressed pill picks some up
+    if (e > 0.02) {
+      const wA = dA < cellA ? dA / cellA : 1;   // share of this 1 mm cell the patch covers (no double counting)
+      if (ep < f.fpermMax) { cv[c] += (f.kc * Math.max(0, e - f.epsY) + f.ks * e) * dt * wA; ci[c] += (f.cset > 0 ? f.cset : 0) / CSET_T * (e / 0.5) * (e / 0.5) * _PwearX * dt * wA; }
+      _Ptch[c] = 1; const dd = dEff / h, dentArr = _Pdent; if (dd > dentArr[c]) dentArr[c] = dd; }
+    return dF;
+  }
   function foamContact(sim, B, bi, sx, sy, sz, rs, belt, dt, si) {
     const P = sim.P, f = sim.foam, h = P.thickness, Rb = sim.Rb, Lc = sim.Lc;
     const sgn = belt === 0 ? 1 : -1;
@@ -1238,7 +1286,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     const side = xl >= 0 ? tb.Bp : tb.Bm;
     if (sim.dGB || sim.dGT) Rback = lu !== 0 ? Rb : beltBack(sim, belt, xl >= 0 ? 1 : -1, tcl);   // idler nip changed: belt wrapped around idlers + fixed drive wheel
     else if (P.camBump > 0) {
-      jf = ((sim.thetaLoc[belt] / TAU) % 1 + 1) % 1 * tb.nth; fi = tcl / tb.du;
+      jf = pmod(sim.thetaLoc[belt] / TAU, 1) * tb.nth; fi = tcl / tb.du;
       Rback = Rb + (bAt(side, tb, jf, fi) - Rb) * P.camBump;
     }
     const Rout = Rback + h;
@@ -1271,7 +1319,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
       qconjv(qb, sim.EV[0], sim.EV[1], sim.EV[2], _r3); const av0 = _r3[0], av1 = _r3[1], av2 = _r3[2];
       qconjv(qb, nx, ny, nz, _r3); const an0 = _r3[0], an1 = _r3[1], an2 = _r3[2], pr = pen - rs, cull = outW === 0;
       _axb[0] = ax0; _axb[1] = ax1; _axb[2] = ax2; _axb[3] = au0; _axb[4] = au1; _axb[5] = au2; _axb[6] = av0; _axb[7] = av1; _axb[8] = av2;
-      const Rtop = Rout + hmax, Wb = sim.W, AP = _ap;
+      const Rtop = Rout + hmax, Wb = sim.W, AP = _ap, pbOff = sim.plateBack === false;
       for (let j = 0; j < PT.length; j += 7) {
         const ux = PT[j], uy = PT[j + 1], uz = PT[j + 2];
         // the belt surface is convex, so the tangent-plane depth is an upper bound on the exact depth: cheap reject
@@ -1287,7 +1335,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
         if (texOn) { texHG(TX, qq, vp, _r3); hT = _r3[0]; gq = _r3[1]; gv = _r3[2]; dl -= hmax - hT; if (dl <= 0) continue; }
         // nearest belt surface: the running face (radial) or a side face of the belt (front v=W / back v=0), whichever
         // this point is closer to. A pill sliding past the belt's edge loads the side face, not a phantom deep radial dent
-        const dvF = Wb - vp, dvB = sim.plateBack === false ? vp : 1, dvs = dvF < dvB ? dvF : dvB;   // the belt's back face rides on the back plate: no side face to push a pill out through there (it shoved hard-squeezed pills into the plate)
+        const dvF = Wb - vp, dvB = pbOff ? vp : 1, dvs = dvF < dvB ? dvF : dvB;   // the belt's back face rides on the back plate: no side face to push a pill out through there (it shoved hard-squeezed pills into the plate)
         const o = npts * AP_S;
         if (dvs < dl) { AP[o] = dvs; AP[o + 5] = 0; AP[o + 6] = 0; AP[o + 11] = dvF < dvB ? 1 : -1; hT = 0; gq = 0; gv = 0; }
         else { AP[o] = dl; if (lp === 0) { AP[o + 5] = xl >= 0 ? 1 : -1; AP[o + 6] = 0; } else { AP[o + 5] = xp / dp; AP[o + 6] = lp / dp; } AP[o + 11] = 0; }
@@ -1315,50 +1363,26 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     const px_ = B.vx[bi] + B.wy[bi] * cz - B.wz[bi] * cy, py_ = B.vy[bi] + B.wz[bi] * cx - B.wx[bi] * cz, pz_ = B.vz[bi] + B.wx[bi] * cy - B.wy[bi] * cx;
     let bumpV = 0;
     if (P.camBump > 0 && outW === 0 && lu === 0) {
-      const dth = TAU / tb.nth * 0.5, jp = ((sim.thetaLoc[belt] + dth) / TAU % 1 + 1) % 1 * tb.nth, jm = ((sim.thetaLoc[belt] - dth) / TAU % 1 + 1) % 1 * tb.nth;
+      const dth = TAU / tb.nth * 0.5, jp = pmod((sim.thetaLoc[belt] + dth) / TAU, 1) * tb.nth, jm = pmod((sim.thetaLoc[belt] - dth) / TAU, 1) * tb.nth;
       bumpV = (bAt(side, tb, jp, fi) - bAt(side, tb, jm, fi)) / (2 * dth) * sim.omegaCam * P.camBump;
     }
     const vrx = px_ - svx - bumpV * nx, vry = py_ - svy - bumpV * ny, vrz = pz_ - svz - bumpV * nz;
     const vn = vrx * nx + vry * ny + vrz * nz;              // >0 : separating
     const vtx = vrx - vn * nx, vty = vry - vn * ny, vtz = vrz - vn * nz;
-    let Fn = 0, Fv = 0, epsAcc = 0, nAct = 0, Gq = 0, Gv = 0, Gw = 0, a2 = 0, pMax = 0;
-    let SX = 0, SU = 0, SV = 0, AXx = 0, AXy = 0, AXz = 0, AUx = 0, AUy = 0, AUz = 0, AVx = 0, AVy = 0, AVz = 0;   // patch-normal force sums (belt frame) + their moments
+    let Gq = 0, Gv = 0, Gw = 0;
     const dvc = sim.W / cl.nv, cellA = cl.dq * dvc, wearX = P.wearX > 0 ? P.wearX : 1;
     // one foam "spring" per surface patch: local compression -> stress (with hysteresis/viscosity) x patch area
-    const tireK = P.tireE > 0 && P.tireT > 0 ? P.tireE / P.tireT : 0, bulge = Rback - Rb; let tireGive = 0;
-    const dArr = cl.dust[belt], dOn = P.dustTack > 0, sA = dOn ? dustAgg(sim) : 0; let thA = 0;   // dust film on the belt (see dustCover)   // tire stiffness per area (Pa/m)
-    const patch = (dloc, qq, vv, dA, hT) => {
-      qq = ((qq % cl.perim) + cl.perim) % cl.perim; let iq = Math.floor(qq / cl.dq); if (iq >= cl.nq) iq = cl.nq - 1; let iv = Math.floor(vv / dvc); if (iv < 0) iv = 0; if (iv >= cl.nv) iv = cl.nv - 1;
-      const c = iq * cl.nv + iv, ep = ci[c] + cv[c];
-      let dEff = dloc - h * ep; if (dEff <= 0) return 0;
-      const hl = Math.max(0.25 * h, h + hT) * (1 - ep);
-      // compliant drive-wheel tire behind the belt (only where the wheel actually backs it): the tire and the foam are
-      // springs in series, so part of the squeeze goes into the tire. The tire can give at most as far as the wheel is
-      // pushing the belt out (then the belt rests on its normal rigid backing)
-      if (tireK > 0 && bulge > 0) { let lo = Math.max(0, dEff - bulge), hi = dEff;
-        if (foamStress(lo / hl, f) < tireK * (dEff - lo)) { for (let it = 0; it < 18; it++) { const m = 0.5 * (lo + hi); if (foamStress(m / hl, f) < tireK * (dEff - m)) lo = m; else hi = m; } }
-        tireGive = Math.max(tireGive, dEff - lo); dEff = lo; if (dEff <= 0) return 0; }
-      let e = dEff / hl, stop = 0; if (e > 0.95) { stop = dEff - 0.95 * hl; e = 0.95; }
-      const edot = -vn / hl;
-      const hy = 1 - f.H * Math.max(0, -Math.tanh(edot / 5)), sgm = foamStress(e, f) * hy;
-      Fv += f.E * f.tauV * edot * dA;
-      const kS = stop > 0 ? STOP_X * P.contactFreq * P.contactFreq * T.mass * dA / Math.max(T.surfArea * 0.25, dA) : 0;   // rigid backing once the foam is crushed flat
-      const dF = sgm * dA + kS * stop; _pk = (stop > 0 ? 0 : foamTangent(e, f) * hy * dA / hl); _pS = kS * stop; _pkS = kS;
-      { const th = Math.tanh(edot / 5); _pc = (f.E * f.tauV + (edot < 0 ? foamStress(e, f) * f.H / 5 * (1 - th * th) : 0)) * dA / hl; }   // d(force)/d(closing speed): viscous + unloading hysteresis
-      Fn += dF; epsAcc += e * dA; nAct += dA; a2 += dA / PI; if (dF > pMax * dA) pMax = dF / dA;
-      if (dOn && dArr[c] > 0) { thA += dustCover(dArr[c], cellA, sA) * dA; if (e > 0.02) dArr[c] -= dArr[c] * DUST_PICK * dt * (dA < cellA ? dA / cellA : 1); }   // pressed pill picks some up
-      if (e > 0.02) {
-        const wA = dA < cellA ? dA / cellA : 1;   // share of this 1 mm cell the patch covers (no double counting)
-        if (ep < f.fpermMax) { cv[c] += (f.kc * Math.max(0, e - f.epsY) + f.ks * e) * dt * wA; ci[c] += (f.cset > 0 ? f.cset : 0) / CSET_T * (e / 0.5) * (e / 0.5) * wearX * dt * wA; }
-        tch[c] = 1; const dd = dEff / h; if (dd > dentArr[c]) dentArr[c] = dd; }
-      return dF;
-    };
+    const tireK = P.tireE > 0 && P.tireT > 0 ? P.tireE / P.tireT : 0, bulge = Rback - Rb;
+    const dArr = cl.dust[belt], dOn = P.dustTack > 0, sA = dOn ? dustAgg(sim) : 0;   // dust film on the belt (see dustCover)   // tire stiffness per area (Pa/m)
+    _Pcl = cl; _Pci = ci; _Pcv = cv; _Ph = h; _Pf = f; _Pvn = vn; _PtireK = tireK; _Pbulge = bulge; _Pdvc = dvc; _PT = T; _PP = P; _Pdt = dt;
+    _PdArr = dArr; _PdOn = dOn; _PsA = sA; _PcellA = cellA; _Pdent = dentArr; _Ptch = tch; _PwearX = wearX;
+    _acc.fill(0);
     const vsn = svx * nx + svy * ny + svz * nz + bumpV; kBody(B, bi, dt);
     let PF0 = 0, PF1 = 0, PF2 = 0, PT0 = 0, PT1 = 0, PT2 = 0, FdSum = 0;   // elastic force / torque about the pill centre, body frame
     if (PT) {
       const AP = _ap, X = _axb; qconjv(_qb, sx - B.px[bi], sy - B.py[bi], sz - B.pz[bi], _r3); const so0 = _r3[0], so1 = _r3[1], so2 = _r3[2];
       for (let k = 0; k < npts; k++) {
-        const o = k * AP_S, dF = patch(AP[o], AP[o + 1], AP[o + 2], AP[o + 3], AP[o + 4]); if (dF <= 0) continue;
+        const o = k * AP_S, dF = foamPatch(AP[o], AP[o + 1], AP[o + 2], AP[o + 3], AP[o + 4]); if (dF <= 0) continue;
         // foam pressure acts along the pill's own surface normal (inward), not along the belt normal: on a round pill or
         // caplet every patch force then passes through its axis, so the foam can squeeze it but never spin it about that
         // axis (the belt-normal version put a torque on a caplet pressed near the belt edge / front wall and pumped it up
@@ -1372,20 +1396,21 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
         // end cap the full spring force along its own normal turned squeeze into a big shove along the belt run (pills
         // 'teleported' out of a tight nip, Justin 2026-12-02). The rigid backing under crushed-flat foam is a flat
         // surface, so its reaction is along the belt normal.
-        const dE = (dF - _pS) * Math.max(0, cth), dS = _pS, nt0 = r1 * n2 - r2 * n1, nt1 = r2 * n0 - r0 * n2, nt2 = r0 * n1 - r1 * n0;
+        const dE = (dF - _pv[2]) * Math.max(0, cth), dS = _pv[2], nt0 = r1 * n2 - r2 * n1, nt1 = r2 * n0 - r0 * n2, nt2 = r0 * n1 - r1 * n0;
         PF0 += dE * g0 + dS * n0; PF1 += dE * g1 + dS * n1; PF2 += dE * g2 + dS * n2; PT0 += dE * t0 + dS * nt0; PT1 += dE * t1 + dS * nt1; PT2 += dE * t2 + dS * nt2; FdSum += dE + dS;
-        if (_pk > 0 && cth > 0) { const pc = _pc; _pc = pc * cth * cth; kAdd(B, bi, _pk * cth * cth, g0, g1, g2, t0, t1, t2, vsn * cth); _pc = pc; }
-        if (dS > 0) { const pc = _pc; _pc = 0; kAdd(B, bi, _pkS, n0, n1, n2, nt0, nt1, nt2, vsn); _pc = pc; }
+        if (_pv[0] > 0 && cth > 0) { const pc = _pv[1]; _pv[1] = pc * cth * cth; kAdd(B, bi, _pv[0] * cth * cth, g0, g1, g2, t0, t1, t2, vsn * cth); _pv[1] = pc; }
+        if (dS > 0) { const pc = _pv[1]; _pv[1] = 0; kAdd(B, bi, _pv[3], n0, n1, n2, nt0, nt1, nt2, vsn); _pv[1] = pc; }
         if (texOn) { Gq += dF * AP[o + 10]; Gv += dF * _apg[k]; Gw += dF; }
       }
     } else {   // fallback: analytic cap of the sphere (4 rings)
       const ca2 = Math.max(0, Math.min(2 * rs * pen - pen * pen, rs * rs)), ca = Math.sqrt(ca2), K = 4;
       for (let k = 0; k < K; k++) { const rho = ca * Math.sqrt((k + 0.5) / K), ang = k * PI / 2, qq = q + rho * Math.cos(ang), vv = vcl + rho * Math.sin(ang);
         let dl = pen - (rs - Math.sqrt(Math.max(rs * rs - rho * rho, 0))), hT = 0, gq = 0, gv = 0; if (texOn) { texHG(TX, qq, vv, _r3); hT = _r3[0]; gq = _r3[1]; gv = _r3[2]; dl -= hmax - hT; }
-        if (dl > 0) { const dF = patch(dl, qq, vv, PI * ca2 / K, hT); if (dF > 0 && texOn) { Gq += dF * gq; Gv += dF * gv; Gw += dF; } if (dF > 0 && _pk > 0) { _qb[0] = B.q[bi * 4]; _qb[1] = B.q[bi * 4 + 1]; _qb[2] = B.q[bi * 4 + 2]; _qb[3] = B.q[bi * 4 + 3];
+        if (dl > 0) { const dF = foamPatch(dl, qq, vv, PI * ca2 / K, hT); if (dF > 0 && texOn) { Gq += dF * gq; Gv += dF * gv; Gw += dF; } if (dF > 0 && _pv[0] > 0) { _qb[0] = B.q[bi * 4]; _qb[1] = B.q[bi * 4 + 1]; _qb[2] = B.q[bi * 4 + 2]; _qb[3] = B.q[bi * 4 + 3];
           qconjv(_qb, nx, ny, nz, _r3); const n0 = _r3[0], n1 = _r3[1], n2 = _r3[2]; qconjv(_qb, sx - B.px[bi] - nx * rs, sy - B.py[bi] - ny * rs, sz - B.pz[bi] - nz * rs, _r3);
-          kAdd(B, bi, _pk, n0, n1, n2, _r3[1] * n2 - _r3[2] * n1, _r3[2] * n0 - _r3[0] * n2, _r3[0] * n1 - _r3[1] * n0, vsn); } } }
+          kAdd(B, bi, _pv[0], n0, n1, n2, _r3[1] * n2 - _r3[2] * n1, _r3[2] * n0 - _r3[0] * n2, _r3[0] * n1 - _r3[1] * n0, vsn); } } }
     }
+    let Fn = _acc[0], Fv = _acc[1]; const epsAcc = _acc[2], nAct = _acc[3], a2 = _acc[4], pMax = _acc[5], thA = _acc[6];
     if (nAct === 0) return false;
     B.nc[bi]++; const shr = B.ncp[bi];
     { const lim = 0.5 * meffOf(T, cx, cy, cz) * Math.abs(vn) / dt / shr; if (Fv > lim) Fv = lim; else if (Fv < -lim) Fv = -lim; Fn += Fv; if (Fn < 0) Fn = 0; }
@@ -1401,7 +1426,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     const key = (bi * 64 + si) * 2 + belt, st = B.xiS, fresh = st[key] !== sim.steps; st[key] = sim.steps + 1;
     tangSpring(B.xiF, key * 3, fresh, nx, ny, nz, vtx, vty, vtz, T.mass / (1 + T.mass * (cx * cx + cy * cy + cz * cz) / T.Imin) / shr, cap, dt);
     const ftx = _ft[0], fty = _ft[1], ftz = _ft[2];
-    if (T.spec.fri > 0 && _ft[3] > 0) { let cq = ((q % cl.perim) + cl.perim) % cl.perim, iq = Math.min(Math.floor(cq / cl.dq), cl.nq - 1), iv = Math.min(Math.max(Math.floor(vcl / (sim.W / cl.nv)), 0), cl.nv - 1); addDust(sim, B, bi, _ft[3] * dt, B.px[bi] + cx, B.py[bi] + cy, B.pz[bi] + cz, 0, belt, iq * cl.nv + iv); }
+    if (T.spec.fri > 0 && _ft[3] > 0) { let cq = pmod(q, cl.perim), iq = Math.min(Math.floor(cq / cl.dq), cl.nq - 1), iv = Math.min(Math.max(Math.floor(vcl / (sim.W / cl.nv)), 0), cl.nv - 1); addDust(sim, B, bi, _ft[3] * dt, B.px[bi] + cx, B.py[bi] + cy, B.pz[bi] + cz, 0, belt, iq * cl.nv + iv); }
     // texture: tilt the normal force by the load-weighted surface slope (dh/dq along travel, dh/dv across)
     let fnx = nx, fny = ny, fnz = nz;
     if (texOn && Gw > 0 && (tlx !== 0 || tlu !== 0)) {
@@ -2863,7 +2888,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     return idleBelt; }
   // the belt mesh (~27k verts) is only rebuilt when something it shows changed: a sim step (sim.t), a new sim, the heat
   // toggle, cam bump, or the texture (cells hash + params); plus a 0.5 s refresh for anything else (wear reset while paused)
-  let beltKey = '', beltAt = 0;
+  let beltKey = '', beltAt = 0; const _pc3 = new Float64Array(3);
   function beltsKey() { let hc = 0; if (typeof TEX !== 'undefined') { const c = TEX.cells; for (let k = 0; k < c.length; k++) hc = (hc * 31 + c[k]) | 0; }
     const T = typeof TEX !== 'undefined' ? TEX : {}; return [sim.t, sim.S, sim.thetaLoc[0], sim.thetaLoc[1], S.showHeat, sim.P.camBump, sim.P.thickness, T.active, T.Lt, T.ridge, T.groove, T.hmax, hc].join('|'); }
   // tight-belt outline for belt b (see engine hullTab): NS samples [u, a, n_u, n_a] (mm) evenly spaced by arc length,
@@ -2880,7 +2905,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     return out;
   }
   function updateBelts() {
-    const key = beltsKey(), now = performance.now(); if (key === beltKey && updateBelts.sim === sim && now - beltAt < 500) return; beltKey = key; beltAt = now; updateBelts.sim = sim;
+    const key = beltsKey(), now = performance.now(); if (updateBelts.sim === sim && (key === beltKey ? now - beltAt < 500 : now - beltAt < (rtf > 0 && rtf < 0.5 ? 100 : 33))) return;   // running: belts redrawn at most ~30x/s, ~10x/s when the physics is behind (slow-motion belts barely move; frees frame time for the physics) beltKey = key; beltAt = now; updateBelts.sim = sim;
     const P = sim.P, h = P.thickness * 1e3, Rb = 5, Lc = sim.Lc * 1e3, W = sim.W * 1e3, U0 = sim.U0 * 1e3, tb = sim.tables, cl = sim.cells, Rmid = 5 + 2;
     const per = 2 * Lc + TAU * Rmid;
     for (let b = 0; b < 2; b++) {
@@ -2906,19 +2931,22 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
         // motion stripes: 3 mm light / 3 mm dark, fixed to the belt material, plus one orange marker per loop
         // with a painted texture the ridges/grooves themselves show the motion (no stripes)
         const texOn = TEX.active, lite = (Math.floor(q / 3) & 1) === 0, mark = q < (texOn ? 2 : 6);
-        const paint = (c, hT) => mark ? [1.0, 0.5, 0.08] : texOn ? (hT > 0.02 ? c.map(v => 0.5 + v * 0.5) : hT < -0.02 ? c.map(v => v * 0.45) : c)
-          : lite ? c.map(v => 0.55 + v * 0.45) : c.map(v => v * 0.8);
-        const tH = vmm => texOn ? FFx.texH(TEX, q * 1e-3, vmm * 1e-3) * 1e3 : 0;
+        // colour into a scratch array (no per-vertex arrays: ~27k vertices per rebuild)
+        const PC = _pc3, paint = (c0, c1, c2, hT) => { const m = mark ? -1 : texOn ? (hT > 0.02 ? 1 : hT < -0.02 ? 2 : 0) : lite ? 3 : 4;
+          if (m < 0) { PC[0] = 1.0; PC[1] = 0.5; PC[2] = 0.08; return; }
+          for (let k = 0; k < 3; k++) { const v = k === 0 ? c0 : k === 1 ? c1 : c2; PC[k] = m === 1 ? 0.5 + v * 0.5 : m === 2 ? v * 0.45 : m === 3 ? 0.55 + v * 0.45 : m === 4 ? v * 0.8 : v; } };
+        const qm = q * 1e-3, tH = vmm => texOn ? FFx.texH(TEX, qm, vmm * 1e-3) * 1e3 : 0, cpm = cl.perm[b], cvs = cl.vis[b], cdn = cl.dent[b], heatOn = S.showHeat;
         for (let j = 0; j < NV; j++) {
           const v = W * j / (NV - 1), iv = Math.min(Math.floor(j * cl.nv / NV), cl.nv - 1), c = iq * cl.nv + iv;
-          const set = cl.perm[b][c] + cl.vis[b][c], dent = cl.dent[b][c] * 0.8, disp = h * Math.min(0.9, set + dent) , o = (i * NV + j) * 3;
+          const set = cpm[c] + cvs[c], dent = cdn[c] * 0.8, disp = h * Math.min(0.9, set + dent) , o = (i * NV + j) * 3;
           const hT = tH(v), dsp = disp - hT;
           put(M.pos, o, xl - nxl * dsp, u - nu * dsp, v);
-          const heat = Math.min(1, set * 3.5), cc = S.showHeat ? [0.17 + heat * 0.8, 0.18 + heat * 0.35, 0.22 - heat * 0.12] : [0.2, 0.2, 0.24];
-          const pc = paint(cc, hT); M.col[o] = pc[0] * (1 - dent * 0.4); M.col[o + 1] = pc[1] * (1 - dent * 0.4); M.col[o + 2] = pc[2] * (1 - dent * 0.4);
+          const heat = Math.min(1, set * 3.5);
+          if (heatOn) paint(0.17 + heat * 0.8, 0.18 + heat * 0.35, 0.22 - heat * 0.12, hT); else paint(0.2, 0.2, 0.24, hT);
+          const dk = 1 - dent * 0.4; M.col[o] = PC[0] * dk; M.col[o + 1] = PC[1] * dk; M.col[o + 2] = PC[2] * dk;
         }
         for (let sd = 0; sd < 2; sd++) { const o = (NS * NV + sd * NS * 2 + i * 2) * 3, v = sd * W, he = Math.max(0, tH(v)); put(M.pos, o, xl + nxl * he, u + nu * he, v); put(M.pos, o + 3, xl - nxl * h, u - nu * h, v);
-          const sc = paint([0.1, 0.1, 0.12], 0); for (let k = 0; k < 6; k += 3) { M.col[o + k] = sc[0]; M.col[o + k + 1] = sc[1]; M.col[o + k + 2] = sc[2]; } }
+          paint(0.1, 0.1, 0.12, 0); for (let k = 0; k < 6; k += 3) { M.col[o + k] = PC[0]; M.col[o + k + 1] = PC[1]; M.col[o + k + 2] = PC[2]; } }
         { const o = (NS * NV + 2 * NS * 2 + i * 2) * 3; put(M.pos, o, xl - nxl * h, u - nu * h, 0); put(M.pos, o + 3, xl - nxl * h, u - nu * h, W); for (let k = 0; k < 6; k += 3) { M.col[o + k] = 0.12; M.col[o + k + 1] = 0.12; M.col[o + k + 2] = 0.14; } }
       }
       gl.bindVertexArray(M.vao); gl.bindBuffer(gl.ARRAY_BUFFER, M.pb); gl.bufferSubData(gl.ARRAY_BUFFER, 0, M.pos); gl.bindBuffer(gl.ARRAY_BUFFER, M.cb); gl.bufferSubData(gl.ARRAY_BUFFER, 0, M.col);
@@ -5268,7 +5296,7 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
   function medPill(m) { const p = window.FFPillDB && FFPillDB.match(m[0]); return Object.assign({ edge: 0.8 }, p || m[3]); }   // real pill (NLM Pillbox best match), else the hand-made one
   function medsOf(i) {   // the patient's prescriptions, deterministic: 2–7 meds, 8–20 pills loaded per dispenser
     const R = rngOf(hash2(DIR.seed, i)), n = 2 + Math.floor(Math.pow(R(), 1.3) * 6), pool = MEDS.map((m, k) => k), out = [];
-    for (let k = 0; k < n; k++) { const j = Math.floor(R() * pool.length), m = MEDS[pool.splice(j, 1)[0]]; out.push({ med: m[0], sig: m[1], dose: m[2], pill: medPill(m), count: 8 + Math.floor(R() * 13) }); }
+    for (let k = 0; k < n; k++) { const j = Math.floor(R() * pool.length), m = MEDS[pool.splice(j, 1)[0]]; out.push({ med: m[0], sig: m[1], dose: m[2], pill: medPill(m), count: NURSE_LOAD }); }
     return out;
   }
   /* search: every word must match a first name, last name, street, city, state, ZIP or house / apartment number
@@ -5358,6 +5386,7 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
     DEFAULT = r && r.o ? r.o : (BUILTIN || (BUILTIN = JSON.parse($('ffDefault').textContent))); DEFV = r ? r.v : 0;
   }
   const defaultSetup = () => DEFAULT || (BUILTIN || (BUILTIN = JSON.parse($('ffDefault').textContent)));
+  const NURSE_LOAD = 3;   // pills loaded per dispenser in the nurse sim: fewer pills in the hopper = much faster physics
   function genMachine(i, rx) {   // hardware = default design (or the engineer's own), one dispenser per prescribed med
     const o = clone(cfg.base === 'mine' && stash ? stash : defaultSetup()), meds = medsOf(i), p0 = o.S.pill || {};
     const units = meds.map((m, k) => ({ med: m.med, rx: { dose: m.dose, sig: m.sig, rxNo: rx[k] && rx[k].rxNo }, pill: FF.mergePill(p0, m.pill), count: m.count, snap: null, dustL: null }));
@@ -5372,6 +5401,7 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
     if (rec && rec.bank) { if (!rec.pdb) rec.bank.units.forEach(u => { const g = o.S.bank.units.find(x => x.med === u.med); if (g) { u.pill = g.pill; u.snap = null; } });
       const newDefault = (rec.defV || 0) !== DEFV;   // the default changed since this machine was stored: its software settings follow
       if (newDefault) rec.bank.units.forEach(u => { if (!(u.prof && u.prof.pinned)) { u.soft = null; u.prof = null; } });
+      rec.bank.units.forEach(u => { if (u.count > NURSE_LOAD) { u.count = NURSE_LOAD; u.snap = null; } });   // machines stored with the old 8-20 pill loads
       o.S.bank = rec.bank; const u = rec.bank.units[rec.bank.cur || 0] || rec.bank.units[0]; if (u) { o.S.pill = clone(u.pill); o.S.count = u.count; }
       return { o, kind: 'gen', rx, rxOv, climate, newDefault }; }
     return { o, kind: 'gen', rx, rxOv, climate };
