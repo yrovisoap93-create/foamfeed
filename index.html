@@ -1195,7 +1195,10 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
       const at = (h, u) => { let j = 1; while (j < h.length - 1 && h[j][0] < u) j++; const p = h[j - 1], q = h[j], f = q[0] > p[0] ? (u - p[0]) / (q[0] - p[0]) : 0; return p[1] + (q[1] - p[1]) * Math.min(1, Math.max(0, f)); };
       const Pp = new Float64Array(n), Pm = new Float64Array(n);
       for (let i = 0; i < n; i++) { const u = Math.min(L, i * du), lin = oB + (oT - oB) * u / L; Pp[i] = at(up, u) + lin; Pm[i] = -lin - at(lo, u); }
-      out.push({ p: Pp, m: Pm });
+      // closed outline for drawing (u, a; a toward the nip from the unshifted belt line), nip side first, top to bottom:
+      // the belt runs tight around the idlers and drive wheel, so the drawn loop is this hull and nothing else
+      const poly = up.slice().reverse().concat(lo.slice(1, -1));
+      out.push({ p: Pp, m: Pm, poly });
     }
     return (sim._hull = { key, du, n, tab: out, Rw });
   }
@@ -2590,7 +2593,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     const best = (finals.length ? finals : ranking)[0], baseC = cands[0];
     return { stopped: stop, plan: P, space: space.map(s => s.key), seeds, elapsed_s: (Date.now() - t0) / 1000, jobs: jobsDone.n, best: best ? view(best) : null, base: baseC.trials.length ? view(baseC) : null, ranking: ranking.slice(0, 20).map(view) };
   }
-  return { beltXc, beltOff, beltBack, KNOB_HOLES, KNOB_DIR, KNOB_FACE_V, knobInsFor, knobClearAt, createSim, gelTackFactor, tuneSearch, TUNE_SPACE, TUNE_PRESETS, wilsonUB, tuneTrial, tuneScore, tuneSum, specDecode, TUNE_W, gateStroke, safetyAutoPush, safetyWidth, gateBlockTimeOpen, exitPlan, exitModel, pctl: (a, p) => pct(a, p), gateTravelFor, rayTri, dustUpdate, dustLand, dustRayY, dustGateDown, dustMovers, beltPoint, newCtrl, newSensor, sensorGeom, triGrid, autoGap, singFrame, dustCover, dustAgg, feedStats, PILL_MATS, DUST_KAPPA, throatMesh, normThroat, THROAT0, frontProfile, uMap, setGeom0, glassMesh, glassBoxes, xformShell, shellMap, shellPart, cutBeltSlot, normGeom, GEOM0, vShift, CSET_T, GLASS, texH, makePillType, foamStress, foamFromPreset, FOAMS, shore00ToE, EToShore00, DEFAULTS, normSpec, buildBeltTables, depthFn, rng, closestPtTri };
+  return { beltXc, beltOff, beltBack, hullTab, KNOB_HOLES, KNOB_DIR, KNOB_FACE_V, knobInsFor, knobClearAt, createSim, gelTackFactor, tuneSearch, TUNE_SPACE, TUNE_PRESETS, wilsonUB, tuneTrial, tuneScore, tuneSum, specDecode, TUNE_W, gateStroke, safetyAutoPush, safetyWidth, gateBlockTimeOpen, exitPlan, exitModel, pctl: (a, p) => pct(a, p), gateTravelFor, rayTri, dustUpdate, dustLand, dustRayY, dustGateDown, dustMovers, beltPoint, newCtrl, newSensor, sensorGeom, triGrid, autoGap, singFrame, dustCover, dustAgg, feedStats, PILL_MATS, DUST_KAPPA, throatMesh, normThroat, THROAT0, frontProfile, uMap, setGeom0, glassMesh, glassBoxes, xformShell, shellMap, shellPart, cutBeltSlot, normGeom, GEOM0, vShift, CSET_T, GLASS, texH, makePillType, foamStress, foamFromPreset, FOAMS, shore00ToE, EToShore00, DEFAULTS, normSpec, buildBeltTables, depthFn, rng, closestPtTri };
 });
 </script>
 <script>/* FoamFeed app: WebGL2 renderer + UI around engine.js (FF) */
@@ -2806,6 +2809,19 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   let beltKey = '', beltAt = 0;
   function beltsKey() { let hc = 0; if (typeof TEX !== 'undefined') { const c = TEX.cells; for (let k = 0; k < c.length; k++) hc = (hc * 31 + c[k]) | 0; }
     const T = typeof TEX !== 'undefined' ? TEX : {}; return [sim.t, sim.S, sim.thetaLoc[0], sim.thetaLoc[1], S.showHeat, sim.P.camBump, sim.P.thickness, T.active, T.Lt, T.ridge, T.groove, T.hmax, hc].join('|'); }
+  // tight-belt outline for belt b (see engine hullTab): NS samples [u, a, n_u, n_a] (mm) evenly spaced by arc length,
+  // starting on the nip side at the top idler and running down it (same order as the plain loop)
+  function wrapLoop(b, NS, Lc) {
+    const H = FFx.hullTab(sim), P = H.tab[b].poly, n = P.length, out = new Float64Array(NS * 4), cum = new Float64Array(n + 1);
+    let st = 0, bd = 1e9; for (let k = 0; k < n; k++) { const d = Math.abs(P[k][0] * 1e3 - Lc) + (P[k][1] > 0 ? 0 : 1e6); if (d < bd) { bd = d; st = k; } }
+    const Q = k => P[(st + k) % n]; for (let k = 0; k < n; k++) { const a = Q(k), c = Q(k + 1); cum[k + 1] = cum[k] + Math.hypot(c[0] - a[0], c[1] - a[1]); }
+    const L = cum[n]; let k = 0;
+    for (let i = 0; i < NS; i++) { const s = (i + 0.5) / NS * L; while (k < n - 1 && cum[k + 1] < s) k++;
+      const a = Q(k), c = Q(k + 1), f = (s - cum[k]) / Math.max(1e-12, cum[k + 1] - cum[k]), tu = c[0] - a[0], ta = c[1] - a[1], tl = Math.hypot(tu, ta) || 1;
+      // outward normal: the outline runs clockwise in (u, a) (nip side = +a first, heading -u), so outward = (ta, -tu) / |t|
+      out[i * 4] = (a[0] + tu * f) * 1e3; out[i * 4 + 1] = (a[1] + ta * f) * 1e3; out[i * 4 + 2] = ta / tl; out[i * 4 + 3] = -tu / tl; }
+    return out;
+  }
   function updateBelts() {
     const key = beltsKey(), now = performance.now(); if (key === beltKey && updateBelts.sim === sim && now - beltAt < 500) return; beltKey = key; beltAt = now; updateBelts.sim = sim;
     const P = sim.P, h = P.thickness * 1e3, Rb = 5, Lc = sim.Lc * 1e3, W = sim.W * 1e3, U0 = sim.U0 * 1e3, tb = sim.tables, cl = sim.cells, Rmid = 5 + 2;
@@ -2817,12 +2833,16 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
         const a = arr[j0 * tb.nu + i0] * (1 - ff) + arr[j0 * tb.nu + i0 + 1] * ff, c = arr[j1 * tb.nu + i0] * (1 - ff) + arr[j1 * tb.nu + i0 + 1] * ff; return (Rb + ((a * (1 - fr) + c * fr) * 1e3 - Rb) * P.camBump); };
       const S0 = sim.S * 1e3;
       const put = (arr, o, xl, u, v) => { const x = FFx.beltXc(sim, b, u * 1e-3) * 1e3 + sgn * xl; u += U0; arr[o] = OM[0] + x * EX[0] + u * EU[0] + v * EV[0]; arr[o + 1] = OM[1] + x * EX[1] + u * EU[1] + v * EV[1]; arr[o + 2] = OM[2] + x * EX[2] + u * EU[2] + v * EV[2]; };
+      // idler nip changed: the belt is the tight hull of idler - drive wheel - idler. Sample that outline by arc length
+      // (back face), outer foam face = back + h along the outline normal. xl is given relative to the shifted belt line
+      // that put() adds back, so the drawn loop sits exactly on the hull (no step where a straight run met an end arc)
+      const wrap = sim.dGB || sim.dGT, HL = wrap ? wrapLoop(b, NS, Lc) : null;
       for (let i = 0; i < NS; i++) {
         const sg = (i + 0.5) / NS * per; let xl, u, nxl, nu, R;
-        const wrap = sim.dGB || sim.dGT, bk = (uu, sd, arr) => wrap ? FFx.beltBack(sim, b, sd, uu * 1e-3) * 1e3 : back(uu, arr);   // idler nip changed: wrapped profile
-        if (sg < Lc) { u = Lc - sg; R = bk(u, 1, tb.Bp) + h; xl = R; nxl = 1; nu = 0; }
+        if (HL) { const o = i * 4, lin = (FFx.beltOff(sim, b, HL[o] * 1e-3)) * 1e3; nxl = HL[o + 3]; nu = HL[o + 2]; u = HL[o] + nu * h; xl = HL[o + 1] + nxl * h + lin; }
+        else if (sg < Lc) { u = Lc - sg; R = back(u, tb.Bp) + h; xl = R; nxl = 1; nu = 0; }
         else if (sg < Lc + PI * Rmid) { const a = -(sg - Lc) / Rmid; R = Rb + h; xl = R * Math.cos(a); u = R * Math.sin(a); nxl = Math.cos(a); nu = Math.sin(a); }
-        else if (sg < 2 * Lc + PI * Rmid) { u = sg - Lc - PI * Rmid; R = bk(u, -1, tb.Bm) + h; xl = -R; nxl = -1; nu = 0; }
+        else if (sg < 2 * Lc + PI * Rmid) { u = sg - Lc - PI * Rmid; R = back(u, tb.Bm) + h; xl = -R; nxl = -1; nu = 0; }
         else { const a = PI - (sg - 2 * Lc - PI * Rmid) / Rmid; R = Rb + h; xl = R * Math.cos(a); u = Lc + R * Math.sin(a); nxl = Math.cos(a); nu = Math.sin(a); }
         const perMM = cl.perim * 1e3; let q = (sg - S0) % perMM; if (q < 0) q += perMM;   // mm along belt material (cl.perim is metres)
         const iq = Math.min(Math.floor(q / (cl.dq * 1e3)), cl.nq - 1);
