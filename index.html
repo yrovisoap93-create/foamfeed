@@ -1210,7 +1210,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
      to h6; the integrator solves (M + dt^2 K6) du = dt F - dt^2 h6. Hard foam on a light pill has k*dt^2/m >> 1 (Shore 90 on a 7 mm round: ~10),
      where the old explicit update gained energy every step: squeezed pills jittered, bounced and spun up instead of being
      held still. Exact at rest (v = 0, F = 0 stays put); for soft foam the change is small. */
-  let _pk = 0, _pc = 0, _kdt = 1e-4; const _J6 = new Float64Array(6), _u6c = new Float64Array(6);
+  let _pk = 0, _pc = 0, _pS = 0, _pkS = 0, _kdt = 1e-4; const _J6 = new Float64Array(6), _u6c = new Float64Array(6);
   // patch with normal stiffness k, damping cd, body-frame Jacobian J = [n; r x n]; u = pill velocity (body frame, _u6c):
   // matrix gets (k + cd/dt) J J^T, the right side k J (J.u - v_surface.n)
   function kAdd(B, bi, k, n0, n1, n2, s0, s1, s2, vsn) {
@@ -1343,7 +1343,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
       const hy = 1 - f.H * Math.max(0, -Math.tanh(edot / 5)), sgm = foamStress(e, f) * hy;
       Fv += f.E * f.tauV * edot * dA;
       const kS = stop > 0 ? STOP_X * P.contactFreq * P.contactFreq * T.mass * dA / Math.max(T.surfArea * 0.25, dA) : 0;   // rigid backing once the foam is crushed flat
-      const dF = sgm * dA + kS * stop; _pk = (stop > 0 ? 0 : foamTangent(e, f) * hy * dA / hl) + kS;
+      const dF = sgm * dA + kS * stop; _pk = (stop > 0 ? 0 : foamTangent(e, f) * hy * dA / hl); _pS = kS * stop; _pkS = kS;
       { const th = Math.tanh(edot / 5); _pc = (f.E * f.tauV + (edot < 0 ? foamStress(e, f) * f.H / 5 * (1 - th * th) : 0)) * dA / hl; }   // d(force)/d(closing speed): viscous + unloading hysteresis
       Fn += dF; epsAcc += e * dA; nAct += dA; a2 += dA / PI; if (dF > pMax * dA) pMax = dF / dA;
       if (dOn && dArr[c] > 0) { thA += dustCover(dArr[c], cellA, sA) * dA; if (e > 0.02) dArr[c] -= dArr[c] * DUST_PICK * dt * (dA < cellA ? dA / cellA : 1); }   // pressed pill picks some up
@@ -1365,9 +1365,17 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
         // to ~800 rad/s, Justin 2026-12-02). The belt-normal part (depth direction) sets the stiffness share.
         const g0 = -AP[o + 12], g1 = -AP[o + 13], g2 = -AP[o + 14], r0 = so0 + AP[o + 7], r1 = so1 + AP[o + 8], r2 = so2 + AP[o + 9];
         const t0 = r1 * g2 - r2 * g1, t1 = r2 * g0 - r0 * g2, t2 = r0 * g1 - r1 * g0;
-        PF0 += dF * g0; PF1 += dF * g1; PF2 += dF * g2; PT0 += dF * t0; PT1 += dF * t1; PT2 += dF * t2; FdSum += dF;
-        if (_pk > 0) { const a5 = AP[o + 5], a6 = AP[o + 6], a11 = AP[o + 11], n0 = a5 * X[0] + a6 * X[3] + a11 * X[6], n1 = a5 * X[1] + a6 * X[4] + a11 * X[7], n2 = a5 * X[2] + a6 * X[5] + a11 * X[8];
-          const cth = n0 * g0 + n1 * g1 + n2 * g2; if (cth > 0) { const pc = _pc; _pc = pc * cth; kAdd(B, bi, _pk * cth, g0, g1, g2, t0, t1, t2, vsn * cth); _pc = pc; } }
+        const a5 = AP[o + 5], a6 = AP[o + 6], a11 = AP[o + 11], n0 = a5 * X[0] + a6 * X[3] + a11 * X[6], n1 = a5 * X[1] + a6 * X[4] + a11 * X[7], n2 = a5 * X[2] + a6 * X[5] + a11 * X[8];
+        const cth = n0 * g0 + n1 * g1 + n2 * g2;
+        // foam pressure: along the pill normal, but only as much of it as the belt actually pushes (its projection on the
+        // belt normal, cth). A Winkler foam spring is compressed along the belt normal; giving the slanted part of a caplet
+        // end cap the full spring force along its own normal turned squeeze into a big shove along the belt run (pills
+        // 'teleported' out of a tight nip, Justin 2026-12-02). The rigid backing under crushed-flat foam is a flat
+        // surface, so its reaction is along the belt normal.
+        const dE = (dF - _pS) * Math.max(0, cth), dS = _pS, nt0 = r1 * n2 - r2 * n1, nt1 = r2 * n0 - r0 * n2, nt2 = r0 * n1 - r1 * n0;
+        PF0 += dE * g0 + dS * n0; PF1 += dE * g1 + dS * n1; PF2 += dE * g2 + dS * n2; PT0 += dE * t0 + dS * nt0; PT1 += dE * t1 + dS * nt1; PT2 += dE * t2 + dS * nt2; FdSum += dE + dS;
+        if (_pk > 0 && cth > 0) { const pc = _pc; _pc = pc * cth * cth; kAdd(B, bi, _pk * cth * cth, g0, g1, g2, t0, t1, t2, vsn * cth); _pc = pc; }
+        if (dS > 0) { const pc = _pc; _pc = 0; kAdd(B, bi, _pkS, n0, n1, n2, nt0, nt1, nt2, vsn); _pc = pc; }
         if (texOn) { Gq += dF * AP[o + 10]; Gv += dF * _apg[k]; Gw += dF; }
       }
     } else {   // fallback: analytic cap of the sphere (4 rings)
@@ -2168,7 +2176,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     wb[0] += b[3]; wb[1] += b[4]; wb[2] += b[5];
   }
   /* ------------------------------------------------------------------ main step */
-  const CAPS = 400 * 64, KT_W = 900;   // CAPS: sphere buffers = 400 bodies x 64 spheres (8192 crashed with 400 big tablets); KT_W: tangential contact frequency (rad/s), half the normal one
+  const CAPS = 400 * 64, KT_W = 2500;   // CAPS: sphere buffers = 400 bodies x 64 spheres (8192 crashed with 400 big tablets); KT_W: tangential contact (grip) frequency (rad/s). Was 900: a squeezed pill's grip spring then stretched ~mm before friction caught, so a tight caplet lurched/chattered along the run instead of riding with the foam (Justin 2026-12-02); 2500 = omega*dt 0.25, still well inside explicit stability
   const _sx = new Float64Array(CAPS), _sy = new Float64Array(CAPS), _sz = new Float64Array(CAPS), _sr = new Float64Array(CAPS), _sb = new Int32Array(CAPS), _si = new Int32Array(CAPS);
   const _bst = new Int32Array(1024), _bns = new Int32Array(1024), _bo = new Int32Array(1024), _bx = new Float64Array(1024);   // per-pill sphere ranges + broad phase
   const _svx = new Float64Array(CAPS), _svy = new Float64Array(CAPS), _svz = new Float64Array(CAPS);
