@@ -2748,11 +2748,35 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   }
   const parts = [];
   let pivA = wpt(CAD.cam.cx, CAD.cam.cu, 4), pivB = wpt(CAD.cam.cxB, CAD.cam.cuB, 4);
-  let wormP = wpt(CAD.worm.c[0], CAD.worm.c[1], CAD.worm.c[2]);
+  // worm axis from the worm mesh itself (CAD.worm.c was 0.28 mm off the real axis in x: the worm wobbled as it turned).
+  // Least-squares circle (Kasa) through the thread-tip vertices in the frame's x-v plane; the axis runs along EU.
+  function wormCentre() {
+    const p = CAD.parts.find(q => q.role === 'worm'); if (!p) return CAD.worm ? CAD.worm.c : null;
+    let v = p.vArr; if (!v && p.v) { const bin = atob(p.v), u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i); v = new Float32Array(u8.buffer); }
+    if (!v || v.length < 30) return CAD.worm ? CAD.worm.c : null;
+    const n = v.length / 3, X = new Float64Array(n), U = new Float64Array(n), V = new Float64Array(n); let mn = [1e9, 1e9], mx = [-1e9, -1e9];
+    for (let i = 0; i < n; i++) { const d0 = v[i * 3] - OM[0], d1 = v[i * 3 + 1] - OM[1], d2 = v[i * 3 + 2] - OM[2];
+      X[i] = d0 * EX[0] + d1 * EX[1] + d2 * EX[2]; U[i] = d0 * EU[0] + d1 * EU[1] + d2 * EU[2]; V[i] = d0 * EV[0] + d1 * EV[1] + d2 * EV[2];
+      mn = [Math.min(mn[0], X[i]), Math.min(mn[1], V[i])]; mx = [Math.max(mx[0], X[i]), Math.max(mx[1], V[i])]; }
+    let cx = 0.5 * (mn[0] + mx[0]), cv = 0.5 * (mn[1] + mx[1]);
+    for (let it = 0; it < 3; it++) {   // fit on the outer 5 % (thread tips), re-centred each pass
+      let rmax = 0; for (let i = 0; i < n; i++) rmax = Math.max(rmax, Math.hypot(X[i] - cx, V[i] - cv));
+      let Sx = 0, Sy = 0, Sxx = 0, Syy = 0, Sxy = 0, Sxz = 0, Syz = 0, Sz = 0, m = 0;
+      for (let i = 0; i < n; i++) { const x = X[i] - cx, y = V[i] - cv; if (Math.hypot(x, y) < 0.95 * rmax) continue; const z = x * x + y * y;
+        Sx += x; Sy += y; Sxx += x * x; Syy += y * y; Sxy += x * y; Sxz += x * z; Syz += y * z; Sz += z; m++; }
+      if (m < 12) break;
+      // solve [Sxx Sxy Sx; Sxy Syy Sy; Sx Sy m] [a b c] = [Sxz Syz Sz]; centre = (a/2, b/2)
+      const A = [[Sxx, Sxy, Sx, Sxz], [Sxy, Syy, Sy, Syz], [Sx, Sy, m, Sz]];
+      for (let c = 0; c < 3; c++) { let pv = c; for (let r = c + 1; r < 3; r++) if (Math.abs(A[r][c]) > Math.abs(A[pv][c])) pv = r; [A[c], A[pv]] = [A[pv], A[c]];
+        for (let r = 0; r < 3; r++) if (r !== c) { const f = A[r][c] / A[c][c]; for (let k = c; k < 4; k++) A[r][k] -= f * A[c][k]; } }
+      const a = A[0][3] / A[0][0], b = A[1][3] / A[1][1]; if (!(Math.abs(a) < 20 && Math.abs(b) < 20)) break; cx += a / 2; cv += b / 2; }
+    const uc = CAD.worm ? CAD.worm.c[1] : 0; return [cx, uc, cv];
+  }
+  let wormP = (() => { const c = wormCentre(); return c ? wpt(c[0], c[1], c[2]) : wpt(11.5, 0, 0); })();
   // a new machine model moves the conveyor frame: re-derive everything the renderer caches from it
   function refreshFrame() { F = CAD.frame; OM = F.O; EX = F.ex; EU = F.eu; EV = F.ev; const xb = F.xb || 22.99;
     IDLERS = [[0, 0, 'bot', 0], [xb, 0, 'bot', 1], [0, FFx.GEOM0.uTop, 'top', 0], [xb, FFx.GEOM0.uTop, 'top', 1]];
-    pivA = wpt(CAD.cam.cx, CAD.cam.cu, 4); pivB = wpt(CAD.cam.cxB ?? xb - CAD.cam.cx, CAD.cam.cuB ?? CAD.cam.cu, 4); wormP = CAD.worm ? wpt(CAD.worm.c[0], CAD.worm.c[1], CAD.worm.c[2]) : wpt(xb / 2, 0, 0); }
+    pivA = wpt(CAD.cam.cx, CAD.cam.cu, 4); pivB = wpt(CAD.cam.cxB ?? xb - CAD.cam.cx, CAD.cam.cuB ?? CAD.cam.cu, 4); { const c = wormCentre(); wormP = c ? wpt(c[0], c[1], c[2]) : wpt(xb / 2, 0, 0); } }
 
   /* ---------------------------------------------------------------- pill meshes */
   let pillMesh = null;
