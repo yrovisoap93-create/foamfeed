@@ -411,6 +411,11 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     return sD + s1 * f.dens * (1 / (1 - x) - 1);
   }
 
+  function foamTangent(e, f) {           // d(stress)/d(strain) of foamStress (Pa)
+    if (e <= 0) return 0; if (e <= f.eps1) return f.E; if (e <= f.epsD) return f.E * f.plKnee;
+    const w = f.epsMax - f.epsD, x = (e - f.epsD) / w; if (x >= 0.93) return 0; return f.E * f.eps1 * f.dens / (w * (1 - x) * (1 - x));
+  }
+
   /* ------------------------------------------------------------------ pills */
   function depthFn(spec) {
     const W = spec.W * 0.5e-3, L = spec.L * 0.5e-3, T = spec.T * 0.5e-3;
@@ -919,6 +924,35 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     return { v: new Float32Array(v), t: new Uint32Array(t), boxes };
   }
 
+  /* Hopper -> back plate transition (Justin, 2026-12-02): pills slide down the hopper floor onto the plate the belts ride
+     on. On Mark 2 the hopper floor stops 6.5 mm above the plate's top end and 0.4 mm below it, over a 1.45 mm-deep pocket of
+     the main shell, so a pill met the plate's top edge as a 1.45 mm step and could hang on it. This bridges the gap with
+     a smooth ramp, column by column across the plate (1 mm), from the hopper floor's lower edge to the plate's top edge,
+     flush with both. Built from the parts as placed (after belt-width / idler moves), so it follows the layout. mm, world. */
+  function hopperRamp(cad, src) {
+    if (!src.plate.length || !src.hopper.length) return null;
+    const F = cad.frame, O = F.O, ex = F.ex, eu = F.eu, ev = F.ev;
+    const loc = (tr) => { const o = []; for (const a of tr) for (let i = 0; i < a.length; i += 9) { const t = []; for (let k = 0; k < 3; k++) { const x = a[i + 3 * k] * 1e3 - O[0], y = a[i + 3 * k + 1] * 1e3 - O[1], z = a[i + 3 * k + 2] * 1e3 - O[2]; t.push(x * ex[0] + y * ex[1] + z * ex[2], x * eu[0] + y * eu[1] + z * eu[2], x * ev[0] + y * ev[1] + z * ev[2]); } o.push(t); } return o; };
+    const PL = loc(src.plate).filter(t => Math.max(t[2], t[5], t[8]) > -0.3 && Math.min(t[2], t[5], t[8]) < 0.3);
+    if (!PL.length) return null;
+    let uMax = -1e9, xMin = 1e9, xMax = -1e9; for (const t of PL) for (let k = 0; k < 3; k++) { if (Math.abs(t[3 * k + 2]) < 0.3) { uMax = Math.max(uMax, t[3 * k + 1]); xMin = Math.min(xMin, t[3 * k]); xMax = Math.max(xMax, t[3 * k]); } }
+    const HP = loc(src.hopper).filter(t => Math.max(t[1], t[4], t[7]) > uMax - 1 && Math.min(t[1], t[4], t[7]) < uMax + 16 && Math.max(t[2], t[5], t[8]) > -3 && Math.min(t[2], t[5], t[8]) < 3);
+    const PN = PL.filter(t => Math.max(t[1], t[4], t[7]) > uMax - 8);
+    const top = (T, x, u, lo, hi) => { let best = null; for (const t of T) { const det = (t[3] - t[0]) * (t[7] - t[1]) - (t[6] - t[0]) * (t[4] - t[1]); if (Math.abs(det) < 1e-9) continue;
+      const l1 = ((t[3] - x) * (t[7] - u) - (t[6] - x) * (t[4] - u)) / det, l2 = ((t[6] - x) * (t[1] - u) - (t[0] - x) * (t[7] - u)) / det, l3 = 1 - l1 - l2; if (l1 < -1e-6 || l2 < -1e-6 || l3 < -1e-6) continue;
+      const v = l1 * t[2] + l2 * t[5] + l3 * t[8]; if (v >= lo && v <= hi && (best === null || v > best)) best = v; } return best; };
+    const cols = [];
+    for (let x = xMin + 0.5; x <= xMax - 0.5 + 1e-6; x += 1) {
+      let uP = null, vP = 0; for (let u = uMax; u > uMax - 6; u -= 0.1) { const v = top(PN, x, u, -0.3, 0.3); if (v !== null) { uP = u; vP = v; break; } }
+      if (uP === null) { cols.push(null); continue; }
+      let uH = null, vH = 0; for (let u = uP + 0.25; u < uP + 15; u += 0.25) { const v = top(HP, x, u, -3, 3); if (v !== null) { uH = u; vH = v; break; } }
+      cols.push(uH === null || uH - uP < 0.5 ? null : [x, uP - 0.4, vP, uH + 0.4, vH]);
+    }
+    const V = [], T = [], w = (x, u, v) => { V.push(O[0] + x * ex[0] + u * eu[0] + v * ev[0], O[1] + x * ex[1] + u * eu[1] + v * ev[1], O[2] + x * ex[2] + u * eu[2] + v * ev[2]); return V.length / 3 - 1; };
+    for (let k = 0; k + 1 < cols.length; k++) { const a = cols[k], b = cols[k + 1]; if (!a || !b) continue;
+      const a0 = w(a[0], a[1], a[2]), a1 = w(a[0], a[3], a[4]), b0 = w(b[0], b[1], b[2]), b1 = w(b[0], b[3], b[4]); T.push(a0, b0, b1, a0, b1, a1); }
+    return T.length ? { v: new Float32Array(V), t: new Uint32Array(T), cols: cols.filter(Boolean).length, prof: cols } : null;
+  }
   function createSim(cad, opts) {
     opts = opts || {};
     const P = Object.assign({}, DEFAULTS, opts.params || {});
@@ -929,7 +963,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     const foam = foamFromPreset(opts.foam || 'PU open-cell', opts.shore);
     const sim = { tex: opts.tex || null, P, cad, foam, t: 0, steps: 0, theta: 0, S: 0, tables, Lc, Rb, W, XB, O, EX, EU, EV, U0, geom, dGB: geom.gapBot * 1e-3, dGT: geom.gapTop * 1e-3, dGmax: Math.max(0, geom.gapBot, geom.gapTop) * 0.5e-3, cuA: ((cad.cam && cad.cam.cu) ?? 12.18) * 1e-3, cuB: ((cad.cam && (cad.cam.cuB ?? cad.cam.cu)) ?? 12.13) * 1e-3, hopFollow: opts.hopperFollow !== false, wearT: 0, omegaCam: 0, thetaLoc: [0, 0] };
 
-    const stat = [], shellStat = [];
+    const stat = [], shellStat = [], rampSrc = { plate: [], hopper: [] };
     for (const p of cad.parts) if (p.role === 'hopper' || p.role === 'plate' || p.role === 'shell' || p.role === 'block') {   // outer shell: fixed, collides (pills bounce off it after the belts)
       let v = p.vArr, t = p.tArr;
       if (!v) { const vb = b64bytes(p.v), tb = b64bytes(p.t); v = new Float32Array(vb.buffer, vb.byteOffset, vb.byteLength / 4); t = new Uint32Array(tb.buffer, tb.byteOffset, tb.byteLength / 4); }
@@ -937,7 +971,10 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
       const tr = new Float64Array(t.length * 3);
       for (let i = 0; i < t.length; i++) { tr[i * 3] = v[t[i] * 3] * 1e-3; tr[i * 3 + 1] = v[t[i] * 3 + 1] * 1e-3; tr[i * 3 + 2] = v[t[i] * 3 + 2] * 1e-3; }
       (p.role === 'shell' ? shellStat : stat).push(tr);
+      if (p.role === 'plate' || p.role === 'hopper') rampSrc[p.role].push(tr);
     }
+    sim.ramp = opts.noStatic || opts.ramp === false ? null : hopperRamp(cad, rampSrc);
+    if (sim.ramp) { const g = sim.ramp, tr = new Float64Array(g.t.length * 3); for (let i = 0; i < g.t.length; i++) for (let a = 0; a < 3; a++) tr[i * 3 + a] = g.v[g.t[i] * 3 + a] * 1e-3; stat.push(tr); }
     if (opts.throat && opts.throat.on) {
       const hop = cad.parts.find(p => p.role === 'hopper'), g = throatMesh(cad, geom, opts.throat, !!hop && hop.id === '021_00', P.thickness * 1e3, opts.tex && opts.tex.active ? opts.tex.hmax * 1e3 : 0);
       if (g && g.t.length) { const tr = new Float64Array(g.t.length * 3); for (let i = 0; i < g.t.length; i++) for (let a = 0; a < 3; a++) tr[i * 3 + a] = g.v[g.t[i] * 3 + a] * 1e-3; stat.push(tr); sim.throatTris = g.t.length / 3; }
@@ -1021,7 +1058,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
       type: [], alive: new Uint8Array(cap), nc: new Uint16Array(cap), ncp: new Uint16Array(cap), id: new Int32Array(cap), exitT: new Float64Array(cap).fill(-1), hue: new Float32Array(cap), seq: 0,
       // contact load bookkeeping (normal forces only): per-step sums, then filtered squeeze / pressure and their run peaks
       lS: new Float64Array(cap), lX: new Float64Array(cap), lY: new Float64Array(cap), lZ: new Float64Array(cap), pM: new Float64Array(cap),
-      dm: new Float64Array(cap), aS: new Float64Array(cap), aF: new Float64Array(cap), sq: new Float64Array(cap), sqPk: new Float64Array(cap), pr: new Float64Array(cap), prPk: new Float64Array(cap), xiF: new Float64Array(cap * 64 * 2 * 3), xiS: new Int32Array(cap * 64 * 2).fill(-9), xiW: new Float64Array(cap * 64 * 3), xiWS: new Int32Array(cap * 64).fill(-9), xiK: new Float64Array(cap * 64 * 3), xiKS: new Int32Array(cap * 64).fill(-9) };
+      dm: new Float64Array(cap), aS: new Float64Array(cap), aF: new Float64Array(cap), sq: new Float64Array(cap), sqPk: new Float64Array(cap), pr: new Float64Array(cap), prPk: new Float64Array(cap), xiF: new Float64Array(cap * 64 * 2 * 3), xiS: new Int32Array(cap * 64 * 2).fill(-9), xiW: new Float64Array(cap * 64 * 3), xiWS: new Int32Array(cap * 64).fill(-9), xiK: new Float64Array(cap * 64 * 3), xiKS: new Int32Array(cap * 64).fill(-9), K6: new Float64Array(cap * 21), h6: new Float64Array(cap * 6), kOn: new Uint8Array(cap) };
   }
 
   /* next body slot for a new pill: append while the table has room, then reuse the slot of a pill that has left (alive 0).
@@ -1129,7 +1166,8 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     out[2] = clampV ? 0 : ((h01 - h00) * (1 - a) + (h11 - h10) * a) * tx.nv / tx.W;
   }
   function _sideHit(n) { for (let k = 0; k < n; k++) if (_ap[k * 12 + 11] !== 0) return true; return false; }
-  const _APN = 6000, _ap = new Float64Array(_APN * 12), _apg = new Float64Array(_APN), _qb = [1, 0, 0, 0];
+  const _APN = 6000, _ap = new Float64Array(_APN * 12), _apg = new Float64Array(_APN), _qb = [1, 0, 0, 0], _axb = new Float64Array(9);
+  const STOP_X = 25;   // rigid backing behind fully crushed foam: stiffness multiple of the wall contact (stable: the foam normal is integrated implicitly)
 
   /* Idler nip (Justin, 2026-12-02): the gap between the belts can change at the bottom idlers (dGB) and at the top idlers
      (dGT) independently; each idler moves out (+) or in (-) by half of it. The drive wheel in the middle NEVER moves (its
@@ -1164,6 +1202,23 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   function beltBack(sim, b, side, u) {   // back-face distance from the idler line (m) at u (m from the bottom idler), side +1 nip / -1 outer
     const H = hullTab(sim), T = H.tab[b][side > 0 ? 'p' : 'm'], f = Math.min(H.n - 1.000001, Math.max(0, u / H.du)), i = Math.floor(f), r = f - i; return T[i] * (1 - r) + T[i + 1] * r;
   }
+  /* Foam normal stiffness is integrated implicitly (linearised backward Euler, body frame, 6 dof): each loaded surface patch
+     adds (k + c/dt) J J^T to the pill's K6 (J = [n; r x n], c = viscous + unloading-hysteresis damping) and k J (J.u - n.v_belt)
+     to h6; the integrator solves (M + dt^2 K6) du = dt F - dt^2 h6. Hard foam on a light pill has k*dt^2/m >> 1 (Shore 90 on a 7 mm round: ~10),
+     where the old explicit update gained energy every step: squeezed pills jittered, bounced and spun up instead of being
+     held still. Exact at rest (v = 0, F = 0 stays put); for soft foam the change is small. */
+  let _pk = 0, _pc = 0, _kdt = 1e-4; const _J6 = new Float64Array(6), _u6c = new Float64Array(6);
+  // patch with normal stiffness k, damping cd, body-frame Jacobian J = [n; r x n]; u = pill velocity (body frame, _u6c):
+  // matrix gets (k + cd/dt) J J^T, the right side k J (J.u - v_surface.n)
+  function kAdd(B, bi, k, n0, n1, n2, s0, s1, s2, vsn) {
+    const K = B.K6, o = bi * 21, J = _J6, U = _u6c; J[0] = n0; J[1] = n1; J[2] = n2; J[3] = s0; J[4] = s1; J[5] = s2; let c = 0;
+    const km = k + _pc / _kdt, vr = n0 * U[0] + n1 * U[1] + n2 * U[2] + s0 * U[3] + s1 * U[4] + s2 * U[5] - vsn, kv = k * vr;
+    for (let a = 0; a < 6; a++) { const ka = km * J[a]; for (let b = a; b < 6; b++) K[o + c++] += ka * J[b]; B.h6[bi * 6 + a] += kv * J[a]; }
+    B.kOn[bi] = 1;
+  }
+  function kBody(B, bi, dt) { _kdt = dt; _qb[0] = B.q[bi * 4]; _qb[1] = B.q[bi * 4 + 1]; _qb[2] = B.q[bi * 4 + 2]; _qb[3] = B.q[bi * 4 + 3];
+    qconjv(_qb, B.vx[bi], B.vy[bi], B.vz[bi], _r3); _u6c[0] = _r3[0]; _u6c[1] = _r3[1]; _u6c[2] = _r3[2];
+    qconjv(_qb, B.wx[bi], B.wy[bi], B.wz[bi], _r3); _u6c[3] = _r3[0]; _u6c[4] = _r3[1]; _u6c[5] = _r3[2]; }
   function foamContact(sim, B, bi, sx, sy, sz, rs, belt, dt, si) {
     const P = sim.P, f = sim.foam, h = P.thickness, Rb = sim.Rb, Lc = sim.Lc;
     const sgn = belt === 0 ? 1 : -1;
@@ -1212,6 +1267,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
       qconjv(qb, sim.EU[0], sim.EU[1], sim.EU[2], _r3); const au0 = _r3[0], au1 = _r3[1], au2 = _r3[2];
       qconjv(qb, sim.EV[0], sim.EV[1], sim.EV[2], _r3); const av0 = _r3[0], av1 = _r3[1], av2 = _r3[2];
       qconjv(qb, nx, ny, nz, _r3); const an0 = _r3[0], an1 = _r3[1], an2 = _r3[2], pr = pen - rs, cull = outW === 0;
+      _axb[0] = ax0; _axb[1] = ax1; _axb[2] = ax2; _axb[3] = au0; _axb[4] = au1; _axb[5] = au2; _axb[6] = av0; _axb[7] = av1; _axb[8] = av2;
       const Rtop = Rout + hmax, Wb = sim.W, AP = _ap;
       for (let j = 0; j < PT.length; j += 4) {
         const ux = PT[j], uy = PT[j + 1], uz = PT[j + 2];
@@ -1225,7 +1281,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
         if (texOn) { texHG(TX, qq, vp, _r3); hT = _r3[0]; gq = _r3[1]; gv = _r3[2]; dl -= hmax - hT; if (dl <= 0) continue; }
         // nearest belt surface: the running face (radial) or a side face of the belt (front v=W / back v=0), whichever
         // this point is closer to. A pill sliding past the belt's edge loads the side face, not a phantom deep radial dent
-        const dvF = Wb - vp, dvB = vp, dvs = dvF < dvB ? dvF : dvB;
+        const dvF = Wb - vp, dvB = sim.plateBack === false ? vp : 1, dvs = dvF < dvB ? dvF : dvB;   // the belt's back face rides on the back plate: no side face to push a pill out through there (it shoved hard-squeezed pills into the plate)
         const o = npts * 12;
         if (dvs < dl) { AP[o] = dvs; AP[o + 5] = 0; AP[o + 6] = 0; AP[o + 11] = dvF < dvB ? 1 : -1; hT = 0; gq = 0; gv = 0; }
         else { AP[o] = dl; AP[o + 5] = xp / dp; AP[o + 6] = lp / dp; AP[o + 11] = 0; }
@@ -1278,9 +1334,11 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
         tireGive = Math.max(tireGive, dEff - lo); dEff = lo; if (dEff <= 0) return 0; }
       let e = dEff / hl, stop = 0; if (e > 0.95) { stop = dEff - 0.95 * hl; e = 0.95; }
       const edot = -vn / hl;
-      const sgm = foamStress(e, f) * (1 - f.H * Math.max(0, -Math.tanh(edot / 5)));
+      const hy = 1 - f.H * Math.max(0, -Math.tanh(edot / 5)), sgm = foamStress(e, f) * hy;
       Fv += f.E * f.tauV * edot * dA;
-      const dF = sgm * dA + (stop > 0 ? P.contactFreq * P.contactFreq * T.mass * stop * dA / Math.max(T.surfArea * 0.25, dA) : 0);
+      const kS = stop > 0 ? STOP_X * P.contactFreq * P.contactFreq * T.mass * dA / Math.max(T.surfArea * 0.25, dA) : 0;   // rigid backing once the foam is crushed flat
+      const dF = sgm * dA + kS * stop; _pk = (stop > 0 ? 0 : foamTangent(e, f) * hy * dA / hl) + kS;
+      { const th = Math.tanh(edot / 5); _pc = (f.E * f.tauV + (edot < 0 ? foamStress(e, f) * f.H / 5 * (1 - th * th) : 0)) * dA / hl; }   // d(force)/d(closing speed): viscous + unloading hysteresis
       Fn += dF; epsAcc += e * dA; nAct += dA; a2 += dA / PI; if (dF > pMax * dA) pMax = dF / dA;
       if (dOn && dArr[c] > 0) { thA += dustCover(dArr[c], cellA, sA) * dA; if (e > 0.02) dArr[c] -= dArr[c] * DUST_PICK * dt * (dA < cellA ? dA / cellA : 1); }   // pressed pill picks some up
       if (e > 0.02) {
@@ -1289,10 +1347,14 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
         tch[c] = 1; const dd = dEff / h; if (dd > dentArr[c]) dentArr[c] = dd; }
       return dF;
     };
+    const vsn = svx * nx + svy * ny + svz * nz + bumpV; kBody(B, bi, dt);
     if (PT) {
-      const AP = _ap;
+      const AP = _ap, X = _axb; qconjv(_qb, sx - B.px[bi], sy - B.py[bi], sz - B.pz[bi], _r3); const so0 = _r3[0], so1 = _r3[1], so2 = _r3[2];
       for (let k = 0; k < npts; k++) {
         const o = k * 12, dF = patch(AP[o], AP[o + 1], AP[o + 2], AP[o + 3], AP[o + 4]); if (dF <= 0) continue;
+        if (_pk > 0) { const a5 = AP[o + 5], a6 = AP[o + 6], a11 = AP[o + 11], n0 = a5 * X[0] + a6 * X[3] + a11 * X[6], n1 = a5 * X[1] + a6 * X[4] + a11 * X[7], n2 = a5 * X[2] + a6 * X[5] + a11 * X[8];
+          const r0 = so0 + AP[o + 7], r1 = so1 + AP[o + 8], r2 = so2 + AP[o + 9];
+          kAdd(B, bi, _pk, n0, n1, n2, r1 * n2 - r2 * n1, r2 * n0 - r0 * n2, r0 * n1 - r1 * n0, vsn); }
         const a_ = dF * AP[o + 5], b_ = dF * AP[o + 6], c_ = dF * AP[o + 11]; SX += a_; SU += b_; SV += c_;
         AXx += a_ * AP[o + 7]; AXy += a_ * AP[o + 8]; AXz += a_ * AP[o + 9]; AUx += b_ * AP[o + 7]; AUy += b_ * AP[o + 8]; AUz += b_ * AP[o + 9];
         if (c_ !== 0) { AVx += c_ * AP[o + 7]; AVy += c_ * AP[o + 8]; AVz += c_ * AP[o + 9]; }
@@ -1302,11 +1364,13 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
       const ca2 = Math.max(0, Math.min(2 * rs * pen - pen * pen, rs * rs)), ca = Math.sqrt(ca2), K = 4;
       for (let k = 0; k < K; k++) { const rho = ca * Math.sqrt((k + 0.5) / K), ang = k * PI / 2, qq = q + rho * Math.cos(ang), vv = vcl + rho * Math.sin(ang);
         let dl = pen - (rs - Math.sqrt(Math.max(rs * rs - rho * rho, 0))), hT = 0, gq = 0, gv = 0; if (texOn) { texHG(TX, qq, vv, _r3); hT = _r3[0]; gq = _r3[1]; gv = _r3[2]; dl -= hmax - hT; }
-        if (dl > 0) { const dF = patch(dl, qq, vv, PI * ca2 / K, hT); if (dF > 0 && texOn) { Gq += dF * gq; Gv += dF * gv; Gw += dF; } } }
+        if (dl > 0) { const dF = patch(dl, qq, vv, PI * ca2 / K, hT); if (dF > 0 && texOn) { Gq += dF * gq; Gv += dF * gv; Gw += dF; } if (dF > 0 && _pk > 0) { _qb[0] = B.q[bi * 4]; _qb[1] = B.q[bi * 4 + 1]; _qb[2] = B.q[bi * 4 + 2]; _qb[3] = B.q[bi * 4 + 3];
+          qconjv(_qb, nx, ny, nz, _r3); const n0 = _r3[0], n1 = _r3[1], n2 = _r3[2]; qconjv(_qb, sx - B.px[bi] - nx * rs, sy - B.py[bi] - ny * rs, sz - B.pz[bi] - nz * rs, _r3);
+          kAdd(B, bi, _pk, n0, n1, n2, _r3[1] * n2 - _r3[2] * n1, _r3[2] * n0 - _r3[0] * n2, _r3[0] * n1 - _r3[1] * n0, vsn); } } }
     }
     if (nAct === 0) return false;
     B.nc[bi]++; const shr = B.ncp[bi];
-    { const lim = 0.5 * meffOf(T, cx, cy, cz) * Math.abs(vn) / dt / shr; if (Fv > lim) Fv = lim; else if (Fv < -lim) Fv = -lim; Fn += Fv; if (Fn < 0) Fn = 0; }
+    Fn += Fv; if (Fn < 0) Fn = 0;   // viscous part integrated implicitly (kAdd), so no per-step clamp
     const epsM = epsAcc / nAct, a = Math.sqrt(a2); sim.stats.meanEps += epsM; sim.stats.contacts++; if (epsM > sim.stats.maxEps) sim.stats.maxEps = epsM;
     const th = thA > 0 ? thA / nAct : 0; if (th > 0) { sim.stats.dustTh = Math.max(sim.stats.dustTh || 0, th); }
     const mu = T.spec.muFoam * f.grip * P.muFoamScale * (1 + f.wrap * epsM) * (1 - th * (1 - DUST_MU_RATIO));
@@ -1352,6 +1416,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     const wn = B.wx[bi] * nx + B.wy[bi] * ny + B.wz[bi] * nz;
     const wtx = B.wx[bi] - wn * nx, wty = B.wy[bi] - wn * ny, wtz = B.wz[bi] - wn * nz, wt = Math.hypot(wtx, wty, wtz);
     if (wt > 1e-9) { let tm = (0.15 + f.H) * a * Fn * Math.min(wt, 1); const lim = 0.5 * T.Imin * wt / dt / shr; if (tm > lim) tm = lim; Tx -= tm * wtx / wt; Ty -= tm * wty / wt; Tz -= tm * wtz / wt; }
+    { const aw = Math.abs(wn); if (aw > 1e-9) { let tm = 2 / 3 * mu * a * Fn * Math.min(aw, 1); const lim = 0.5 * T.Imin * aw / dt / shr; if (tm > lim) tm = lim; tm *= wn > 0 ? -1 : 1; Tx += tm * nx; Ty += tm * ny; Tz += tm * nz; } }   // twisting (drilling) friction of the contact patch: spin about the normal
     B.tx[bi] += Tx; B.ty[bi] += Ty; B.tz[bi] += Tz;
     sim.stats.powerAcc += -(ftx * svx + fty * svy + ftz * svz);   // power the belt must supply against friction
     return true;
@@ -2081,6 +2146,20 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     _ft[3] = fm > cap ? cap * Math.hypot(vtx, vty, vtz) : ct * (vtx * vtx + vty * vty + vtz * vtz);   // power dissipated at the contact (slip or tangential damping)
   }
 
+  const _A6 = new Float64Array(36), _b6 = new Float64Array(6), _vb = [0, 0, 0], _u6 = new Float64Array(6), _F6 = new Float64Array(6);
+  function implicitStep(B, i, q, m, I, wb, t0, t1, t2, dt) {   // (M + dt^2 K + dt C) d = dt F - dt^2 sum k J (J.u - v_s), body frame; wb updated in place
+    const K = B.K6, o = i * 21, A = _A6, b = _b6, d2 = dt * dt, u = _u6, F = _F6;
+    qconjv(q, B.vx[i], B.vy[i], B.vz[i], _vb); qconjv(q, B.fx[i], B.fy[i], B.fz[i], _r3);
+    u[0] = _vb[0]; u[1] = _vb[1]; u[2] = _vb[2]; u[3] = wb[0]; u[4] = wb[1]; u[5] = wb[2]; F[0] = _r3[0]; F[1] = _r3[1]; F[2] = _r3[2]; F[3] = t0; F[4] = t1; F[5] = t2;
+    let c = 0; for (let a = 0; a < 6; a++) for (let e = a; e < 6; e++) { const k = K[o + c++]; A[a * 6 + e] = A[e * 6 + a] = d2 * k; }
+    for (let a = 0; a < 6; a++) b[a] = dt * F[a] - d2 * B.h6[i * 6 + a];
+    A[0] += m; A[7] += m; A[14] += m; A[21] += I[0]; A[28] += I[1]; A[35] += I[2];
+    for (let a = 0; a < 6; a++) {   // Gaussian elimination (SPD, no pivoting needed)
+      const p = A[a * 6 + a]; for (let r = a + 1; r < 6; r++) { const f = A[r * 6 + a] / p; if (f === 0) continue; for (let e = a; e < 6; e++) A[r * 6 + e] -= f * A[a * 6 + e]; b[r] -= f * b[a]; } }
+    for (let a = 5; a >= 0; a--) { let s = b[a]; for (let e = a + 1; e < 6; e++) s -= A[a * 6 + e] * b[e]; b[a] = s / A[a * 6 + a]; }
+    qmulv(q, b[0], b[1], b[2], _r3); B.vx[i] += _r3[0]; B.vy[i] += _r3[1]; B.vz[i] += _r3[2];
+    wb[0] += b[3]; wb[1] += b[4]; wb[2] += b[5];
+  }
   /* ------------------------------------------------------------------ main step */
   const CAPS = 400 * 64, KT_W = 900;   // CAPS: sphere buffers = 400 bodies x 64 spheres (8192 crashed with 400 big tablets); KT_W: tangential contact frequency (rad/s), half the normal one
   const _sx = new Float64Array(CAPS), _sy = new Float64Array(CAPS), _sz = new Float64Array(CAPS), _sr = new Float64Array(CAPS), _sb = new Int32Array(CAPS), _si = new Int32Array(CAPS);
@@ -2146,7 +2225,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
         ns++;
       }
       B.fx[i] = g[0] * T.mass; B.fy[i] = g[1] * T.mass; B.fz[i] = g[2] * T.mass; B.tx[i] = B.ty[i] = B.tz[i] = 0;
-      B.ncp[i] = Math.max(1, B.nc[i]); B.nc[i] = 0; B.lS[i] = B.lX[i] = B.lY[i] = B.lZ[i] = B.pM[i] = 0; B.aF[i] = B.aS[i]; B.aS[i] = 0;   // contacts last step: each contact's 'stop the slip' cap is shared between them
+      if (B.kOn[i]) { B.K6.fill(0, i * 21, i * 21 + 21); B.h6.fill(0, i * 6, i * 6 + 6); B.kOn[i] = 0; } B.ncp[i] = Math.max(1, B.nc[i]); B.nc[i] = 0; B.lS[i] = B.lX[i] = B.lY[i] = B.lZ[i] = B.pM[i] = 0; B.aF[i] = B.aS[i]; B.aS[i] = 0;   // contacts last step: each contact's 'stop the slip' cap is shared between them
     }
     sim.nSpheres = ns;
     let dustOn = false, tackOn = false; for (let i = 0; i < n; i++) if (B.alive[i]) { if (B.type[i].spec.fri > 0) dustOn = true; if (B.type[i].spec.tack > 0) tackOn = true; }
@@ -2330,11 +2409,13 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     for (let i = 0; i < n; i++) {
       if (!B.alive[i]) continue;
       const T = B.type[i], m = T.mass;
-      B.vx[i] += B.fx[i] / m * dt; B.vy[i] += B.fy[i] / m * dt; B.vz[i] += B.fz[i] / m * dt;
       q[0] = B.q[i * 4]; q[1] = B.q[i * 4 + 1]; q[2] = B.q[i * 4 + 2]; q[3] = B.q[i * 4 + 3];
       qconjv(q, B.wx[i], B.wy[i], B.wz[i], wb); qconjv(q, B.tx[i], B.ty[i], B.tz[i], tb);
       const I = T.I, gy0 = wb[1] * I[2] * wb[2] - wb[2] * I[1] * wb[1], gy1 = wb[2] * I[0] * wb[0] - wb[0] * I[2] * wb[2], gy2 = wb[0] * I[1] * wb[1] - wb[1] * I[0] * wb[0];
-      wb[0] += (tb[0] - gy0) / I[0] * dt; wb[1] += (tb[1] - gy1) / I[1] * dt; wb[2] += (tb[2] - gy2) / I[2] * dt;
+      if (B.kOn[i]) implicitStep(B, i, q, m, I, wb, tb[0] - gy0, tb[1] - gy1, tb[2] - gy2, dt);   // foam-loaded: stiff normal springs solved implicitly
+      else {
+        B.vx[i] += B.fx[i] / m * dt; B.vy[i] += B.fy[i] / m * dt; B.vz[i] += B.fz[i] / m * dt;
+        wb[0] += (tb[0] - gy0) / I[0] * dt; wb[1] += (tb[1] - gy1) / I[1] * dt; wb[2] += (tb[2] - gy2) / I[2] * dt; }
       qmulv(q, wb[0], wb[1], wb[2], rotv); B.wx[i] = rotv[0]; B.wy[i] = rotv[1]; B.wz[i] = rotv[2];
       const vv = Math.hypot(B.vx[i], B.vy[i], B.vz[i]); if (vv > 6) { const k6 = 6 / vv; B.vx[i] *= k6; B.vy[i] *= k6; B.vz[i] *= k6; sim.stats.clamped = (sim.stats.clamped || 0) + 1; const cl_ = sim.stats.clampLog || (sim.stats.clampLog = []); if (cl_.length < 40) cl_.push([sim.t, i, B.px[i], B.py[i], B.pz[i], vv]); }
       const ww = Math.hypot(B.wx[i], B.wy[i], B.wz[i]); if (ww > 1500) { const k7 = 1500 / ww; B.wx[i] *= k7; B.wy[i] *= k7; B.wz[i] *= k7; }
@@ -2620,6 +2701,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   function b64(s, T) { const bin = atob(s), a = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i); return new T(a.buffer); }
 
   /* ---------------------------------------------------------------- CAD parts */
+  let rampGL = null;
   const ROLECOL = { block: [0.55, 0.62, 0.72], gate: [0.93, 0.8, 0.32], safety: [0.85, 0.12, 0.1], servo: [0.22, 0.32, 0.62], link: [0.86, 0.55, 0.28], hopper: [0.55, 0.7, 0.95], plate: [0.62, 0.64, 0.68], cam: [0.95, 0.82, 0.45], worm: [0.85, 0.65, 0.2], motor: [0.28, 0.3, 0.34], static: [0.6, 0.62, 0.66] };
   let F = CAD.frame, OM = F.O, EX = F.ex, EU = F.eu, EV = F.ev;
   const wpt = (x, u, v) => [OM[0] + x * EX[0] + u * EU[0] + v * EV[0], OM[1] + x * EX[1] + u * EU[1] + v * EV[1], OM[2] + x * EX[2] + u * EU[2] + v * EV[2]];
@@ -2826,6 +2908,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
       MRd = m4.axisAngleAbout([1, 0, 0], d1 - d0, [0, L.p1y, L.pz]); MRd[13] += off; }
     let MSf = I; if (sim.safety) { MSf = m4.ident(); MSf[13] = sim.safety.off * 1e3; }
     for (const p of parts) { if (p.role === 'hopper' || p.role === 'throat' || p.role === 'shell' || p.role === 'block') continue; const M = p.rot === 'crank' ? MCr : p.rot === 'gate' ? MGt : p.rot === 'safety' ? MSf : p.rot === 'rod' ? MRd : p.kind === 'race' ? MR[p.idler] : p.kind === 'ball' ? MBl[p.idler] : p.rot === 'camA' || p.rot === 'gearA' ? MA : p.rot === 'camB' ? MB : p.rot === 'gearB' ? MGB : p.role === 'worm' ? MW : I; draw(p.mesh, M, ROLECOL[p.role] || ROLECOL.static, 1, true); }
+    if (sim.ramp) { if (!rampGL || rampGL._src !== sim.ramp) { if (rampGL) freeMesh(rampGL); rampGL = mkMesh(sim.ramp.v, sim.ramp.t, null, null, false); rampGL._src = sim.ramp; } draw(rampGL, I, ROLECOL.plate, 1, true); }   // hopper -> plate ramp
     updateBelts(); draw(beltMesh[0], I, [1, 1, 1], 1, true); draw(beltMesh[1], I, [1, 1, 1], 1, true);
     // pills
     const B = sim.bodies;
@@ -4042,6 +4125,12 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     else t += ' No Drive wheel parts tagged — keeping the current drive wheels.';
     return t;
   }
+  // worm wheels (the 20-tooth gears on the drive-wheel shafts) turn with their shaft: A or B by whichever drive wheel is nearer
+  function wormWheelSide(r, wh) {
+    if (!wh || wh.length < 2 || r.role === 'worm' || !/worm ?wheel|spur|gear/i.test(r.name) || /worm gear\b(?! ?wheel)/i.test(r.name) && !/wheel/i.test(r.name)) return null;
+    const c = b => [0, 1, 2].map(a => 0.5 * (b[0][a] + b[1][a])), p = c(r.bb), d = w => { const q = c(w.row.bb); return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]); };
+    return d(wh[0]) <= d(wh[1]) ? 'gearA' : 'gearB';
+  }
   function mdApply() {
     const fr = findConveyor(MD.rows);
     if (!fr.err) { const st = seatOnPlate(MD.rows, fr); if (st) { fr.O = st.O; fr.ex = st.ex; fr.eu = st.eu; fr.ev = st.ev; fr.seat = st; } }
@@ -4053,7 +4142,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     let gShift = 0; if (ML) gShift = ML.gS; else { const gr = keep.filter(r => r.role === 'gate'); if (gr.length) { const y0 = Math.min(...gr.map(r => r.bb[0][1])); if (Math.abs(y0 - 2.48) > 1) gShift = 2.48 - y0; } }
     const shY = v => { const o = new Float32Array(v); for (let i = 1; i < o.length; i += 3) o[i] += gShift; return o; };
     const parts = keep.map((r, k) => ({ id: 'm' + k, name: r.name, role: r.role, vArr: r.role === 'gate' && gShift ? shY(r.v) : ML && r === ML.horn ? ML.hornV : ML && r === ML.rod ? ML.rodV : r.v, tArr: r.t,
-      rot: r.role === 'gate' ? 'gate' : r.role === 'safety' ? 'safety' : ML && r === ML.horn ? 'crank' : ML && r === ML.rod ? 'rod' : r.role === 'cam' && wh ? (wh[0].row === r ? 'camA' : 'camB') : null }));
+      rot: r.role === 'gate' ? 'gate' : r.role === 'safety' ? 'safety' : ML && r === ML.horn ? 'crank' : ML && r === ML.rod ? 'rod' : r.role === 'cam' && wh ? (wh[0].row === r ? 'camA' : 'camB') : wormWheelSide(r, wh) }));
     CAD.gateLink = ML ? ML.link : (ORIG.gateLink ? JSON.parse(JSON.stringify(ORIG.gateLink)) : CAD.gateLink);
     // keep the built-in gate train when the model has none (the slide gate + servo are part of the dispenser either way);
     // the linkage arms always come from the built-in model so they move with the servo
