@@ -1275,8 +1275,11 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
         if (cull && pr - (ux * an0 + uy * an1 + uz * an2) <= 0) continue;
         const ox = ux * ax0 + uy * ax1 + uz * ax2, ou = ux * au0 + uy * au1 + uz * au2, vp = v + ux * av0 + uy * av1 + uz * av2;
         if (vp < 0 || vp > Wb) continue;                       // past the belt edge: nothing to press on
-        const xp = xl + ox, up = u + ou, tp = up < 0 ? 0 : (up > Lc ? Lc : up), lp = up - tp, dp = Math.sqrt(xp * xp + lp * lp);
-        let dl = Rtop - dp; if (dl <= 0 || dp < 1e-9) continue;
+        // depth from the belt's axis line. On the straight run it is measured on THIS sphere's side of the loop (signed): a patch
+        // pressed past the axis keeps getting deeper. Measured as |x| it got shallower there and the normal flipped, so a
+        // hard-pressed pill lost its grip, was pulled through the belt and could be spun up (Justin, 2026-12-02)
+        const xp = xl + ox, up = u + ou, tp = up < 0 ? 0 : (up > Lc ? Lc : up), lp = up - tp, dp = lp === 0 ? (xl >= 0 ? xp : -xp) : Math.sqrt(xp * xp + lp * lp);
+        let dl = Rtop - dp; if (dl <= 0 || (lp !== 0 && dp < 1e-9)) continue;
         const qq = q + ox * tlx + ou * tlu; let hT = 0, gq = 0, gv = 0;
         if (texOn) { texHG(TX, qq, vp, _r3); hT = _r3[0]; gq = _r3[1]; gv = _r3[2]; dl -= hmax - hT; if (dl <= 0) continue; }
         // nearest belt surface: the running face (radial) or a side face of the belt (front v=W / back v=0), whichever
@@ -1284,7 +1287,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
         const dvF = Wb - vp, dvB = sim.plateBack === false ? vp : 1, dvs = dvF < dvB ? dvF : dvB;   // the belt's back face rides on the back plate: no side face to push a pill out through there (it shoved hard-squeezed pills into the plate)
         const o = npts * 12;
         if (dvs < dl) { AP[o] = dvs; AP[o + 5] = 0; AP[o + 6] = 0; AP[o + 11] = dvF < dvB ? 1 : -1; hT = 0; gq = 0; gv = 0; }
-        else { AP[o] = dl; AP[o + 5] = xp / dp; AP[o + 6] = lp / dp; AP[o + 11] = 0; }
+        else { AP[o] = dl; if (lp === 0) { AP[o + 5] = xl >= 0 ? 1 : -1; AP[o + 6] = 0; } else { AP[o + 5] = xp / dp; AP[o + 6] = lp / dp; } AP[o + 11] = 0; }
         dl = AP[o]; AP[o + 1] = qq; AP[o + 2] = vp; AP[o + 3] = PT[j + 3]; AP[o + 4] = hT;
         AP[o + 7] = ux; AP[o + 8] = uy; AP[o + 9] = uz; AP[o + 10] = gq; _apg[npts] = gv;
         const w = dl * PT[j + 3]; wsum += w; wux += w * ux; wuy += w * uy; wuz += w * uz; npts++;
@@ -1370,7 +1373,9 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     }
     if (nAct === 0) return false;
     B.nc[bi]++; const shr = B.ncp[bi];
-    Fn += Fv; if (Fn < 0) Fn = 0;   // viscous part integrated implicitly (kAdd), so no per-step clamp
+    { const lim = 0.5 * meffOf(T, cx, cy, cz) * Math.abs(vn) / dt / shr; if (Fv > lim) Fv = lim; else if (Fv < -lim) Fv = -lim; Fn += Fv; if (Fn < 0) Fn = 0; }
+    // keep this clamp: the viscous force is applied lumped at the load centroid, so it also makes a torque that the per-patch
+    // implicit damping (kAdd) does not cancel; unclamped it pumped spin into squeezed capsules (Justin's setup 18, 2026-12-02)
     const epsM = epsAcc / nAct, a = Math.sqrt(a2); sim.stats.meanEps += epsM; sim.stats.contacts++; if (epsM > sim.stats.maxEps) sim.stats.maxEps = epsM;
     const th = thA > 0 ? thA / nAct : 0; if (th > 0) { sim.stats.dustTh = Math.max(sim.stats.dustTh || 0, th); }
     const mu = T.spec.muFoam * f.grip * P.muFoamScale * (1 + f.wrap * epsM) * (1 - th * (1 - DUST_MU_RATIO));
