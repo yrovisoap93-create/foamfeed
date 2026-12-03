@@ -542,7 +542,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   }
   const _clumpCache = new Map();
   function pillGeometry(spec, dep) {
-    const key = [spec.shape, spec.L, spec.W, spec.T, spec.edge].join('|'); if (_clumpCache.has(key)) return _clumpCache.get(key);
+    const key = [spec.shape, spec.L, spec.W, spec.T, spec.edge, 'n7'].join('|'); if (_clumpCache.has(key)) return _clumpCache.get(key);
     const hx = spec.L * 0.5e-3, hy = spec.W * 0.5e-3, hz = spec.T * 0.5e-3, minD = 2 * Math.min(hx, hy, hz);
     const tol = Math.min(0.15e-3, Math.max(0.06e-3, 0.03 * minD));
     // surface: aim ~0.1 mm^2 per patch (capped) so even a light 0.05 mm press spans several patches
@@ -559,7 +559,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     for (let i = 0; i < NS; i++) {
       let b = -1, bd = 1e9; for (let s = 0; s < sph.length; s++) { const c = sph[s], d = Math.abs(Math.hypot(S[i * 7] - c[0], S[i * 7 + 1] - c[1], S[i * 7 + 2] - c[2]) - c[3]); if (d < bd) { bd = d; b = s; } }
       const c = sph[b], gap = Math.hypot(S[i * 7] - c[0], S[i * 7 + 1] - c[1], S[i * 7 + 2] - c[2]) - c[3];
-      lists[b].push(S[i * 7] - c[0], S[i * 7 + 1] - c[1], S[i * 7 + 2] - c[2], S[i * 7 + 6]); if (gap > margin[b]) margin[b] = gap;
+      lists[b].push(S[i * 7] - c[0], S[i * 7 + 1] - c[1], S[i * 7 + 2] - c[2], S[i * 7 + 6], S[i * 7 + 3], S[i * 7 + 4], S[i * 7 + 5]);   // point, area, outward normal if (gap > margin[b]) margin[b] = gap;
     }
     let area = 0; for (let i = 0; i < NS; i++) area += S[i * 7 + 6];
     const g = { spheres: sph, patches: lists.map(l => new Float64Array(l)), margin, area, nSurf: NS, shortfall: clumpShortfall(sph, S, NS) };
@@ -1165,8 +1165,8 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     out[1] = ((h10 - h00) * (1 - b) + (h11 - h01) * b) * tx.nq / tx.Lt;
     out[2] = clampV ? 0 : ((h01 - h00) * (1 - a) + (h11 - h10) * a) * tx.nv / tx.W;
   }
-  function _sideHit(n) { for (let k = 0; k < n; k++) if (_ap[k * 12 + 11] !== 0) return true; return false; }
-  const _APN = 6000, _ap = new Float64Array(_APN * 12), _apg = new Float64Array(_APN), _qb = [1, 0, 0, 0], _axb = new Float64Array(9);
+  function _sideHit(n) { for (let k = 0; k < n; k++) if (_ap[k * AP_S + 11] !== 0) return true; return false; }
+  const AP_S = 15, _APN = 6000, _ap = new Float64Array(_APN * AP_S), _apg = new Float64Array(_APN), _qb = [1, 0, 0, 0], _axb = new Float64Array(9);
   const STOP_X = 25;   // rigid backing behind fully crushed foam: stiffness multiple of the wall contact (stable: the foam normal is integrated implicitly)
 
   /* Idler nip (Justin, 2026-12-02): the gap between the belts can change at the bottom idlers (dGB) and at the top idlers
@@ -1269,7 +1269,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
       qconjv(qb, nx, ny, nz, _r3); const an0 = _r3[0], an1 = _r3[1], an2 = _r3[2], pr = pen - rs, cull = outW === 0;
       _axb[0] = ax0; _axb[1] = ax1; _axb[2] = ax2; _axb[3] = au0; _axb[4] = au1; _axb[5] = au2; _axb[6] = av0; _axb[7] = av1; _axb[8] = av2;
       const Rtop = Rout + hmax, Wb = sim.W, AP = _ap;
-      for (let j = 0; j < PT.length; j += 4) {
+      for (let j = 0; j < PT.length; j += 7) {
         const ux = PT[j], uy = PT[j + 1], uz = PT[j + 2];
         // the belt surface is convex, so the tangent-plane depth is an upper bound on the exact depth: cheap reject
         if (cull && pr - (ux * an0 + uy * an1 + uz * an2) <= 0) continue;
@@ -1285,11 +1285,11 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
         // nearest belt surface: the running face (radial) or a side face of the belt (front v=W / back v=0), whichever
         // this point is closer to. A pill sliding past the belt's edge loads the side face, not a phantom deep radial dent
         const dvF = Wb - vp, dvB = sim.plateBack === false ? vp : 1, dvs = dvF < dvB ? dvF : dvB;   // the belt's back face rides on the back plate: no side face to push a pill out through there (it shoved hard-squeezed pills into the plate)
-        const o = npts * 12;
+        const o = npts * AP_S;
         if (dvs < dl) { AP[o] = dvs; AP[o + 5] = 0; AP[o + 6] = 0; AP[o + 11] = dvF < dvB ? 1 : -1; hT = 0; gq = 0; gv = 0; }
         else { AP[o] = dl; if (lp === 0) { AP[o + 5] = xl >= 0 ? 1 : -1; AP[o + 6] = 0; } else { AP[o + 5] = xp / dp; AP[o + 6] = lp / dp; } AP[o + 11] = 0; }
         dl = AP[o]; AP[o + 1] = qq; AP[o + 2] = vp; AP[o + 3] = PT[j + 3]; AP[o + 4] = hT;
-        AP[o + 7] = ux; AP[o + 8] = uy; AP[o + 9] = uz; AP[o + 10] = gq; _apg[npts] = gv;
+        AP[o + 7] = ux; AP[o + 8] = uy; AP[o + 9] = uz; AP[o + 10] = gq; _apg[npts] = gv; AP[o + 12] = PT[j + 4]; AP[o + 13] = PT[j + 5]; AP[o + 14] = PT[j + 6];
         const w = dl * PT[j + 3]; wsum += w; wux += w * ux; wuy += w * uy; wuz += w * uz; npts++;
         if (npts >= _APN) break;
       }
@@ -1298,7 +1298,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
         // pill overhanging the belt edge: only the part over the belt presses the foam, and it presses along the belt's
         // own normal. Use the load-weighted patch normal as the contact normal (the sphere-to-edge direction points
         // sideways and made damping/friction act in the wrong plane: overhanging pills were launched at metres per second)
-        let ax = 0, au = 0, avv = 0; for (let k = 0; k < npts; k++) { const o = k * 12, w = AP[o] * AP[o + 3]; ax += w * AP[o + 5]; au += w * AP[o + 6]; avv += w * AP[o + 11]; }
+        let ax = 0, au = 0, avv = 0; for (let k = 0; k < npts; k++) { const o = k * AP_S, w = AP[o] * AP[o + 3]; ax += w * AP[o + 5]; au += w * AP[o + 6]; avv += w * AP[o + 11]; }
         const al = Math.hypot(ax, au, avv) || 1; ax /= al; au /= al; avv /= al;
         nx = sgn * ax * sim.EX[0] + au * sim.EU[0] + avv * sim.EV[0]; ny = sgn * ax * sim.EX[1] + au * sim.EU[1] + avv * sim.EV[1]; nz = sgn * ax * sim.EX[2] + au * sim.EU[2] + avv * sim.EV[2];
         const rl = Math.hypot(ax, au); if (rl > 1e-6) { tlx = au / rl; tlu = -ax / rl; } else { tlx = 0; tlu = 0; }
@@ -1351,16 +1351,20 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
       return dF;
     };
     const vsn = svx * nx + svy * ny + svz * nz + bumpV; kBody(B, bi, dt);
+    let PF0 = 0, PF1 = 0, PF2 = 0, PT0 = 0, PT1 = 0, PT2 = 0, FdSum = 0;   // elastic force / torque about the pill centre, body frame
     if (PT) {
       const AP = _ap, X = _axb; qconjv(_qb, sx - B.px[bi], sy - B.py[bi], sz - B.pz[bi], _r3); const so0 = _r3[0], so1 = _r3[1], so2 = _r3[2];
       for (let k = 0; k < npts; k++) {
-        const o = k * 12, dF = patch(AP[o], AP[o + 1], AP[o + 2], AP[o + 3], AP[o + 4]); if (dF <= 0) continue;
+        const o = k * AP_S, dF = patch(AP[o], AP[o + 1], AP[o + 2], AP[o + 3], AP[o + 4]); if (dF <= 0) continue;
+        // foam pressure acts along the pill's own surface normal (inward), not along the belt normal: on a round pill or
+        // caplet every patch force then passes through its axis, so the foam can squeeze it but never spin it about that
+        // axis (the belt-normal version put a torque on a caplet pressed near the belt edge / front wall and pumped it up
+        // to ~800 rad/s, Justin 2026-12-02). The belt-normal part (depth direction) sets the stiffness share.
+        const g0 = -AP[o + 12], g1 = -AP[o + 13], g2 = -AP[o + 14], r0 = so0 + AP[o + 7], r1 = so1 + AP[o + 8], r2 = so2 + AP[o + 9];
+        const t0 = r1 * g2 - r2 * g1, t1 = r2 * g0 - r0 * g2, t2 = r0 * g1 - r1 * g0;
+        PF0 += dF * g0; PF1 += dF * g1; PF2 += dF * g2; PT0 += dF * t0; PT1 += dF * t1; PT2 += dF * t2; FdSum += dF;
         if (_pk > 0) { const a5 = AP[o + 5], a6 = AP[o + 6], a11 = AP[o + 11], n0 = a5 * X[0] + a6 * X[3] + a11 * X[6], n1 = a5 * X[1] + a6 * X[4] + a11 * X[7], n2 = a5 * X[2] + a6 * X[5] + a11 * X[8];
-          const r0 = so0 + AP[o + 7], r1 = so1 + AP[o + 8], r2 = so2 + AP[o + 9];
-          kAdd(B, bi, _pk, n0, n1, n2, r1 * n2 - r2 * n1, r2 * n0 - r0 * n2, r0 * n1 - r1 * n0, vsn); }
-        const a_ = dF * AP[o + 5], b_ = dF * AP[o + 6], c_ = dF * AP[o + 11]; SX += a_; SU += b_; SV += c_;
-        AXx += a_ * AP[o + 7]; AXy += a_ * AP[o + 8]; AXz += a_ * AP[o + 9]; AUx += b_ * AP[o + 7]; AUy += b_ * AP[o + 8]; AUz += b_ * AP[o + 9];
-        if (c_ !== 0) { AVx += c_ * AP[o + 7]; AVy += c_ * AP[o + 8]; AVz += c_ * AP[o + 9]; }
+          const cth = n0 * g0 + n1 * g1 + n2 * g2; if (cth > 0) { const pc = _pc; _pc = pc * cth; kAdd(B, bi, _pk * cth, g0, g1, g2, t0, t1, t2, vsn * cth); _pc = pc; } }
         if (texOn) { Gq += dF * AP[o + 10]; Gv += dF * _apg[k]; Gw += dF; }
       }
     } else {   // fallback: analytic cap of the sphere (4 rings)
@@ -1396,21 +1400,16 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
       const fl = Math.hypot(fnx, fny, fnz); fnx /= fl; fny /= fl; fnz /= fl;
     }
     let Fx, Fy, Fz, Tx, Ty, Tz;
-    const Fel = Math.hypot(SX, SU, SV);
-    if (PT && Fel > 0) {
-      // elastic part: exact sum of the per-patch normal forces and of their moments about the pill centre
-      const ex_ = SX * sgn; let wfx = ex_ * sim.EX[0] + SU * sim.EU[0] + SV * sim.EV[0], wfy = ex_ * sim.EX[1] + SU * sim.EU[1] + SV * sim.EV[1], wfz = ex_ * sim.EX[2] + SU * sim.EU[2] + SV * sim.EV[2];
-      qconjv(_qb, sgn * sim.EX[0], sgn * sim.EX[1], sgn * sim.EX[2], _r3); const ax0 = _r3[0], ax1 = _r3[1], ax2 = _r3[2];
-      qconjv(_qb, sim.EU[0], sim.EU[1], sim.EU[2], _r3); const au0 = _r3[0], au1 = _r3[1], au2 = _r3[2];
-      qconjv(_qb, sim.EV[0], sim.EV[1], sim.EV[2], _r3); const av0 = _r3[0], av1 = _r3[1], av2 = _r3[2];
-      qmulv(_qb, AXy * ax2 - AXz * ax1 + AUy * au2 - AUz * au1 + AVy * av2 - AVz * av1, AXz * ax0 - AXx * ax2 + AUz * au0 - AUx * au2 + AVz * av0 - AVx * av2, AXx * ax1 - AXy * ax0 + AUx * au1 - AUy * au0 + AVx * av1 - AVy * av0, _r3);
+    if (PT && FdSum > 0) {
+      qmulv(_qb, PF0, PF1, PF2, _r3); let wfx = _r3[0], wfy = _r3[1], wfz = _r3[2]; qmulv(_qb, PT0, PT1, PT2, _r3); let te0 = _r3[0], te1 = _r3[1], te2 = _r3[2];
       const scx = sx - B.px[bi], scy = sy - B.py[bi], scz = sz - B.pz[bi];
-      // rest (viscous, texture tilt, friction) acts at the load centroid; Fn already includes Fv (and the clamp)
-      let extra = Fn - Fel; const ux_ = wfx / Fel, uy_ = wfy / Fel, uz_ = wfz / Fel;
-      if (extra < 0) { const kS = Fn / Fel; wfx *= kS; wfy *= kS; wfz *= kS; _r3[0] *= kS; _r3[1] *= kS; _r3[2] *= kS; extra = 0; }   // rebound damping can only unload, never pull
-      const rfx = extra * ux_ + Fn * (fnx - nx) + ftx, rfy = extra * uy_ + Fn * (fny - ny) + fty, rfz = extra * uz_ + Fn * (fnz - nz) + ftz;
-      Fx = wfx + rfx; Fy = wfy + rfy; Fz = wfz + rfz;
-      Tx = _r3[0] + scy * wfz - scz * wfy + cy * rfz - cz * rfy; Ty = _r3[1] + scz * wfx - scx * wfz + cz * rfx - cx * rfz; Tz = _r3[2] + scx * wfy - scy * wfx + cx * rfy - cy * rfx;
+      // rest (viscous, texture tilt) acts through this sphere's centre (on a caplet: on its axis), friction at the load
+      // centroid; Fn already includes Fv (and the clamp)
+      let extra = Fn - FdSum;
+      if (extra < 0) { const kS = Fn / FdSum; wfx *= kS; wfy *= kS; wfz *= kS; te0 *= kS; te1 *= kS; te2 *= kS; extra = 0; }   // rebound damping can only unload, never pull
+      const rfx = extra * nx + Fn * (fnx - nx), rfy = extra * ny + Fn * (fny - ny), rfz = extra * nz + Fn * (fnz - nz);
+      Fx = wfx + rfx + ftx; Fy = wfy + rfy + fty; Fz = wfz + rfz + ftz;
+      Tx = te0 + scy * rfz - scz * rfy + cy * ftz - cz * fty; Ty = te1 + scz * rfx - scx * rfz + cz * ftx - cx * ftz; Tz = te2 + scx * rfy - scy * rfx + cx * fty - cy * ftx;
     } else {
       Fx = Fn * fnx + ftx; Fy = Fn * fny + fty; Fz = Fn * fnz + ftz;
       Tx = cy * Fz - cz * Fy; Ty = cz * Fx - cx * Fz; Tz = cx * Fy - cy * Fx;
