@@ -5485,7 +5485,9 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
     g.fillStyle = '#0b0e12'; g.fillRect(0, 0, w, h);
     let gr = g.createRadialGradient(cx, cy, 8, cx, cy, 25 * s); gr.addColorStop(0, '#cfd6de'); gr.addColorStop(1, '#8b96a3');
     g.fillStyle = gr; g.beginPath(); g.arc(cx, cy, 22 * s, 0, 6.283); g.fill(); g.strokeStyle = '#5b6673'; g.lineWidth = 3; g.stroke();
+    const lift = stamp ? null : pv.lifted;
     for (const q of dish.pills) {
+      if (q === lift) continue;
       const p = q.pill, L = (p.shape === 'tablet' || p.shape === 'sphere' ? p.W : p.L) * s, W = p.W * s;
       g.save(); g.translate(cx + q.x * s, cy + q.y * s); g.rotate(q.a); g.shadowColor = '#0008'; g.shadowBlur = 5; g.shadowOffsetY = 2; g.fillStyle = q.rgb; g.beginPath();
       if (p.shape === 'capsule') { const r = W / 2, l = Math.max(0, L / 2 - r); g.moveTo(-l, -r); g.lineTo(l, -r); g.arc(l, 0, r, -1.5708, 1.5708); g.lineTo(-l, r); g.arc(-l, 0, r, 1.5708, 4.7124); }
@@ -5494,11 +5496,203 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
       if (p.shape === 'capsule' && p.mat === 'gelcap') { g.fillStyle = '#0002'; g.fillRect(0, -W / 2, L / 2, W); }
       g.strokeStyle = '#0004'; g.lineWidth = 1; g.stroke(); g.restore();
     }
+    if (!stamp && pv.t0 != null) dishHand(g, cx, cy, s);
+    const inDish = dish.pills.length - (lift && dish.pills.includes(lift) ? 1 : 0);
     g.fillStyle = '#000a'; g.fillRect(0, 0, w, 18); g.fillStyle = '#e8eef5'; g.font = '11px system-ui,sans-serif';
     g.fillText(`DISH CAM · ${stamp || (conn ? conn.p.id : '')} · ${new Date().toLocaleTimeString()}`, 6, 13);
-    g.fillStyle = '#000a'; g.fillRect(w - 64, h - 18, 64, 18); g.fillStyle = dish.pills.length ? '#ffe08a' : '#9fb0c4'; g.fillText(`${dish.pills.length} in dish`, w - 58, h - 5);
+    g.fillStyle = '#000a'; g.fillRect(w - 64, h - 18, 64, 18); g.fillStyle = inDish ? '#ffe08a' : '#9fb0c4'; g.fillText(`${inDish} in dish`, w - 58, h - 5);
   }
   const dishShot = () => { const c = document.createElement('canvas'); c.width = 240; c.height = 160; drawDish(c, conn && conn.p.id); return c.toDataURL('image/jpeg', 0.6); };
+
+  /* ---------------------------------------------------------------- patient camera (simulated live video) */
+  // Drawn and animated, not footage: the patient handles the pill that actually reached the dish (its Rx colour and shape)
+  // and stays in step with the dish camera. Look (skin, hair, glasses, cardigan, room) is fixed per patient.
+  const PV_W = 480, PV_H = 270, PV_GLASS = [374, 262];
+  const pv = { key: null, sess: null, t0: null, q: null, lifted: null, clock: 0, last: 0, look: null, lookK: -1, bg: null, noise: null, cap: '' };
+  const PV_REST = { px: 0, py: 0, gy: 0, mo: 0, ey: 0, sm: 0.3, tg: 0, sw: 0, gt: 0, rx: 204, ry: 258, lx: 278, ly: 258 };
+  const PV_K = (() => { let p = PV_REST; return [[0, {}], [0.7, { py: 9, gy: 3 }], [1.4, { rx: 206, ry: 305 }], [2.1, {}],
+    [3.1, { rx: 236, ry: 150, py: 0, gy: 0, mo: 0.55 }], [3.5, { mo: 0.8, ry: 147 }], [3.85, { rx: 214, ry: 178, mo: 0.7 }],
+    [4.3, { mo: 0, sm: 0, rx: 204, ry: 258, lx: 368, ly: 240 }], [4.7, {}], [5.4, { lx: 268, ly: 146, gt: -0.62, py: -5 }], [6.4, { ey: 0.5 }],
+    [7.0, { lx: 368, ly: 240, gt: 0, py: 0, ey: 0 }], [7.3, { lx: 278, ly: 258 }], [8.1, { sw: 1, ey: 0.8, py: 2 }], [8.4, { sw: 0, ey: 0, py: 0 }],
+    [9.0, { mo: 1, py: -4, tg: 1 }], [10.0, {}], [10.5, { mo: 0, py: 0, tg: 0, sm: 1 }], [11.1, { py: 6 }], [11.7, { py: 0 }], [12.4, { sm: 0.3 }]]
+    .map(([t, o]) => ({ t, p: p = Object.assign({}, p, o) })); })();
+  const PV_END = PV_K[PV_K.length - 1].t, PV_GRAB = 1.75, PV_MOUTH = 3.55, PV_GONE = 7.7, PV_GL0 = 4.45, PV_GL1 = 7.05;
+  const PV_CAP = [[0, 'picking up the pill'], [2.1, 'putting the pill in the mouth'], [4.3, 'drinking water'], [7.3, 'swallowing'], [8.4, 'opening the mouth to show it is empty'], [10.5, '']];
+  function pvParams(t) {
+    if (!(t >= 0) || t >= PV_END) return PV_REST;
+    let k = 0; while (PV_K[k + 1].t <= t) k++;
+    const A = PV_K[k], B = PV_K[k + 1]; let u = (t - A.t) / (B.t - A.t); u = u * u * (3 - 2 * u);
+    const o = {}; for (const key in A.p) o[key] = A.p[key] + (B.p[key] - A.p[key]) * u; return o;
+  }
+  const shade = (h, f) => { const n = parseInt(h.slice(1, 7), 16), m = x => Math.max(0, Math.min(255, Math.round(f < 0 ? x * (1 + f) : x + (255 - x) * f)));
+    return '#' + [n >> 16, n >> 8 & 255, n & 255].map(v => m(v).toString(16).padStart(2, '0')).join(''); };
+  const E = (g, x, y, rx, ry, col, a) => { g.beginPath(); g.ellipse(x, y, rx, ry, a || 0, 0, 6.2832); g.fillStyle = col; g.fill(); };
+  const SKIN = [['#f1d3bf', '#d6a98c'], ['#e8c1a0', '#c79472'], ['#c99a74', '#a5714d'], ['#a8754f', '#835333'], ['#7d5236', '#5c3a24'], ['#5c3a26', '#40281a']];
+  const HAIR = ['#ecebe7', '#dad9d4', '#c1c1bd', '#a9a7a2', '#8b8882', '#d3cbbe'];
+  const KNIT = ['#7a8fb0', '#9b6f7b', '#6f8a6f', '#b59a6a', '#8a7aa8', '#a35d50', '#5f7f8f', '#c4b296'];
+  function lookOf(i) {
+    let a = (i * 2654435761 + 7) >>> 0; const R = () => { a = (a + 0x6D2B79F5) >>> 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t ^= t + Math.imul(t ^ t >>> 7, 61 | t); return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+    const pick = A => A[Math.floor(R() * A.length)], fem = FIRST.indexOf(patient(i).first) < NF, sk = pick(SKIN);
+    return { fem, skin: sk[0], skin2: sk[1], hair: pick(HAIR), knit: pick(KNIT), glasses: R() < 0.6, bald: !fem && R() < 0.55, stache: !fem && R() < 0.3,
+      iris: pick(['#4a6a8a', '#5a4632', '#3d5a3d', '#6b6b6b']), wall: pick(['#d9cdb8', '#c9d3cf', '#e0d2c4', '#cfc6d6']), chair: pick(['#5a3d2e', '#3f4a5c', '#6b5a43', '#5c3540']) };
+  }
+  function pvBgOf(L) {
+    const c = document.createElement('canvas'); c.width = PV_W; c.height = PV_H; const g = c.getContext('2d');
+    let gr = g.createLinearGradient(0, 0, 0, PV_H); gr.addColorStop(0, L.wall); gr.addColorStop(1, shade(L.wall, -0.3)); g.fillStyle = gr; g.fillRect(0, 0, PV_W, PV_H);
+    g.fillStyle = '#f4f1ea'; g.fillRect(28, 16, 104, 132);   // window
+    g.save(); g.beginPath(); g.rect(34, 22, 92, 120); g.clip();
+    gr = g.createLinearGradient(0, 22, 0, 142); gr.addColorStop(0, '#a9cdea'); gr.addColorStop(1, '#e6f0f3'); g.fillStyle = gr; g.fillRect(34, 22, 92, 120);
+    E(g, 52, 140, 42, 26, '#7f9f7a'); E(g, 112, 146, 34, 24, '#6d8f6a'); E(g, 92, 48, 16, 6, '#ffffffaa'); g.restore();
+    g.fillStyle = '#f4f1ea'; g.fillRect(78, 22, 4, 120); g.fillRect(34, 80, 92, 4);
+    gr = g.createRadialGradient(80, 80, 10, 80, 80, 190); gr.addColorStop(0, '#fff6e070'); gr.addColorStop(1, '#fff6e000'); g.fillStyle = gr; g.fillRect(0, 0, PV_W, PV_H);
+    g.fillStyle = shade(L.knit, 0.35); g.fillRect(14, 10, 20, 150); g.fillRect(126, 10, 16, 150);   // curtains
+    g.fillStyle = '#6b4a2e'; g.fillRect(372, 32, 80, 60);   // picture
+    gr = g.createLinearGradient(0, 37, 0, 87); gr.addColorStop(0, '#f2d7a8'); gr.addColorStop(1, '#9db3c9'); g.fillStyle = gr; g.fillRect(377, 37, 70, 50);
+    g.fillStyle = '#5e7a5a'; g.beginPath(); g.moveTo(377, 87); g.lineTo(400, 62); g.lineTo(418, 76); g.lineTo(432, 60); g.lineTo(447, 87); g.fill();
+    g.fillStyle = L.chair; g.beginPath(); g.roundRect(128, 86, 224, 200, 46); g.fill();   // wingback chair
+    gr = g.createLinearGradient(128, 0, 352, 0); gr.addColorStop(0, '#0000'); gr.addColorStop(0.5, '#ffffff14'); gr.addColorStop(1, '#0003'); g.fillStyle = gr; g.fill();
+    return c;
+  }
+  function pvPill(g, x, y, q, ang, sc) {   // q = a dish pill {pill, rgb}
+    const p = q.pill, L = Math.max(4, (p.shape === 'tablet' || p.shape === 'sphere' ? p.W : p.L) * sc), W = Math.max(3, p.W * sc);
+    g.save(); g.translate(x, y); g.rotate(ang); g.fillStyle = q.rgb; g.beginPath();
+    if (p.shape === 'capsule') { const r = W / 2, l = Math.max(0, L / 2 - r); g.moveTo(-l, -r); g.lineTo(l, -r); g.arc(l, 0, r, -1.5708, 1.5708); g.lineTo(-l, r); g.arc(-l, 0, r, 1.5708, 4.7124); }
+    else g.ellipse(0, 0, L / 2, W / 2, 0, 0, 6.2832);
+    g.fill(); g.strokeStyle = '#0006'; g.lineWidth = Math.max(0.8, sc * 0.35); g.stroke();
+    if (p.shape === 'capsule' && p.mat === 'gelcap') { g.fillStyle = '#0002'; g.fillRect(0, -W / 2, L / 2, W); }
+    E(g, -L * 0.15, -W * 0.18, L * 0.22, W * 0.14, '#ffffff55'); g.restore();
+  }
+  function pvArm(g, sx, sy, hx, hy, L, side, pill) {
+    const ux = hx - sx, uy = hy - sy, d = Math.hypot(ux, uy), A = 52; let ex = sx + ux / 2, ey = sy + uy / 2;
+    // A is short: the upper arm hangs toward the camera (foreshortened); the elbow takes the lower of the two IK solutions
+    if (d < 2 * A - 1) { const h = Math.sqrt(A * A - d * d / 4), nx = -uy / d, ny = ux / d; ny > 0 ? (ex += nx * h, ey += ny * h) : (ex -= nx * h, ey -= ny * h); }
+    const wx = ex + (hx - ex) * 0.74, wy = ey + (hy - ey) * 0.74, ang = Math.atan2(hy - ey, hx - ex);
+    g.lineCap = 'round'; g.lineJoin = 'round';
+    g.strokeStyle = L.skin2; g.lineWidth = 12; g.beginPath(); g.moveTo(wx, wy); g.lineTo(hx - Math.cos(ang) * 10, hy - Math.sin(ang) * 10); g.stroke();
+    for (const [w, col] of [[24, shade(L.knit, -0.4)], [20, L.knit]]) { g.strokeStyle = col; g.lineWidth = w; g.beginPath(); g.moveTo(sx, sy); g.lineTo(ex, ey); g.lineTo(wx, wy); g.stroke(); }
+    g.strokeStyle = shade(L.knit, -0.18); g.lineWidth = 19; g.beginPath(); g.moveTo(ex + (wx - ex) * 0.85, ey + (wy - ey) * 0.85); g.lineTo(wx, wy); g.stroke();
+    g.save(); g.translate(hx, hy); g.rotate(ang); const s = side === 'R' ? -1 : 1;
+    E(g, -11, 0, 12, 9.5, L.skin); E(g, -10, 2, 10, 6, '#00000010');
+    for (const k of [-4.5, -1.5, 1.5, 4.5]) E(g, -1 + Math.abs(k) * -0.3, k, 5.5, 2.4, L.skin);
+    E(g, -6, s * 8, 6, 3, L.skin, s * 0.6); g.strokeStyle = '#00000022'; g.lineWidth = 0.8; g.beginPath(); g.ellipse(-11, 0, 12, 9.5, 0, 0, 6.2832); g.stroke();
+    g.restore();
+    if (pill) pvPill(g, hx + Math.cos(ang) * 2, hy + Math.sin(ang) * 2, pill, ang, 0.85);
+  }
+  function drawPatientVid(cv) {
+    const L = pv.look; if (!L) return;
+    const g = cv.getContext('2d'), c = pv.clock, t = pv.t0 == null ? -1 : c - pv.t0, P = pvParams(t);
+    const zx = cv.width / PV_W, zy = cv.height / PV_H, Z = 1.12; g.setTransform(zx * Z, 0, 0, zy * Z, zx * 240 * (1 - Z), zy * 200 * (1 - Z));   // camera zoomed in on the face
+    if (!pv.bg) pv.bg = pvBgOf(L); g.drawImage(pv.bg, 0, 0);
+    const br = Math.sin(c * 1.6) * 1.3, sway = Math.sin(c * 0.37) * 2.5 + Math.sin(c * 0.93) * 0.8;
+    const blink = (c % 4.1) < 0.13 || ((c + 1.7) % 9.3) < 0.13 ? 1 : 0, eyc = Math.max(P.ey, blink);
+    const hx = 240 + P.px + sway, hy = 104 + P.py * 0.6 + br * 0.5, sy = br, fo = P.py * 0.4;
+    const ps = !pv.q || t < 0 || t >= PV_END ? '' : t < PV_GRAB ? 'dish' : t < PV_MOUTH ? 'hand' : t < PV_GONE ? 'mouth' : '';
+    // torso, blouse, neck
+    let gr = g.createLinearGradient(0, 190, 0, PV_H); gr.addColorStop(0, L.knit); gr.addColorStop(1, shade(L.knit, -0.3)); g.fillStyle = gr;
+    g.beginPath(); g.moveTo(92, PV_H); g.bezierCurveTo(100, 222 + sy, 136, 199 + sy, 194, 193 + sy); g.lineTo(286, 193 + sy); g.bezierCurveTo(344, 199 + sy, 380, 222 + sy, 388, PV_H); g.closePath(); g.fill();
+    g.fillStyle = '#efece5'; g.beginPath(); g.moveTo(212, 193 + sy); g.lineTo(268, 193 + sy); g.lineTo(240, 240 + sy); g.closePath(); g.fill();
+    gr = g.createLinearGradient(0, hy + 30, 0, 200); gr.addColorStop(0, shade(L.skin2, -0.25)); gr.addColorStop(0.35, L.skin2); gr.addColorStop(1, L.skin);
+    g.fillStyle = gr; g.beginPath(); g.moveTo(hx - 19, hy + 30); g.lineTo(hx + 19, hy + 30); g.lineTo(259, 197 + sy); g.lineTo(240, 214 + sy); g.lineTo(221, 197 + sy); g.closePath(); g.fill();
+    if (P.sw > 0.02 && P.sw < 0.98) { const by = hy + 46 + P.sw * 36, bx = (hx + 240) / 2, al = Math.sin(Math.PI * P.sw);
+      g.globalAlpha = al; E(g, bx, by + 3, 7, 3.5, '#00000030'); E(g, bx, by - 1, 6, 4, '#ffffff22'); g.globalAlpha = 1; }
+    g.strokeStyle = shade(L.knit, -0.35); g.lineWidth = 3; g.beginPath(); g.moveTo(212, 193 + sy); g.lineTo(236, PV_H); g.moveTo(268, 193 + sy); g.lineTo(244, PV_H); g.stroke();
+    for (const by of [236, 256]) E(g, 238, by + sy, 2.6, 2.6, shade(L.knit, -0.5));
+    // head
+    g.save(); g.translate(hx, hy); g.rotate(sway * 0.012);
+    if (L.fem) E(g, 0, -6, 58, 52, shade(L.hair, -0.12)); else { E(g, -44, -4, 9, 18, L.hair); E(g, 44, -4, 9, 18, L.hair); }
+    E(g, -46, 2 + fo * 0.5, 8, 13, L.skin2); E(g, 46, 2 + fo * 0.5, 8, 13, L.skin2);
+    gr = g.createRadialGradient(-8, -12, 8, 0, 0, 64); gr.addColorStop(0, L.skin); gr.addColorStop(0.7, L.skin); gr.addColorStop(1, L.skin2); E(g, 0, 0, 46, 56, gr);
+    g.lineCap = 'round'; g.strokeStyle = 'rgba(90,50,30,.22)'; g.lineWidth = 1;
+    for (let k = 0; k < 3; k++) { g.beginPath(); g.moveTo(-20, -33 + k * 5 + fo); g.quadraticCurveTo(0, -36 + k * 5 + fo, 20, -33 + k * 5 + fo); g.stroke(); }
+    g.strokeStyle = shade(L.hair, -0.35); g.lineWidth = 3;
+    for (const s of [-1, 1]) { g.beginPath(); g.moveTo(s * 27, -20 + fo); g.quadraticCurveTo(s * 17, -25 + fo, s * 7, -20 + fo); g.stroke(); }
+    for (const s of [-1, 1]) {
+      const ex = s * 17, ey0 = -9 + fo, lid = 0.3 + 0.7 * eyc, yb = ey0 - 5 + 10.6 * lid;
+      g.save(); g.beginPath(); g.ellipse(ex, ey0, 8.5, 4.8, 0, 0, 6.2832); g.fillStyle = '#f2ede4'; g.fill(); g.clip();
+      E(g, ex + P.px * 0.05 + sway * 0.2, ey0 + P.gy * 0.7 + 0.5, 3.8, 3.8, L.iris); E(g, ex + P.px * 0.05 + sway * 0.2, ey0 + P.gy * 0.7 + 0.5, 1.8, 1.8, '#111'); E(g, ex + 1.2, ey0 - 0.6, 0.9, 0.9, '#fff');
+      g.fillStyle = L.skin; g.fillRect(ex - 10, ey0 - 6, 20, yb - ey0 + 6); g.strokeStyle = 'rgba(50,25,15,.7)'; g.lineWidth = 1.3; g.beginPath(); g.moveTo(ex - 10, yb); g.lineTo(ex + 10, yb); g.stroke(); g.restore();
+      g.strokeStyle = 'rgba(90,50,30,.25)'; g.lineWidth = 1; g.beginPath(); g.moveTo(ex - 9, ey0 - 2); g.quadraticCurveTo(ex, ey0 - 9, ex + 9, ey0 - 2);
+      g.moveTo(ex - 7, ey0 + 6); g.quadraticCurveTo(ex, ey0 + 10, ex + 7, ey0 + 6); g.moveTo(ex + s * 10, ey0); g.lineTo(ex + s * 14, ey0 - 3); g.moveTo(ex + s * 10, ey0 + 2); g.lineTo(ex + s * 14, ey0 + 4); g.stroke();
+    }
+    g.strokeStyle = 'rgba(80,40,25,.35)'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(-3, -4 + fo); g.quadraticCurveTo(-6, 8 + fo, -8, 13 + fo); g.stroke();
+    E(g, 0, 12 + fo, 9, 6, 'rgba(120,60,40,.12)'); E(g, -4, 15 + fo, 2.6, 1.5, 'rgba(50,20,15,.5)'); E(g, 4, 15 + fo, 2.6, 1.5, 'rgba(50,20,15,.5)'); E(g, 0, 10 + fo, 3, 2, 'rgba(255,255,255,.12)');
+    E(g, -24, 12 + fo, 11, 7, 'rgba(220,110,100,.12)'); E(g, 24, 12 + fo, 11, 7, 'rgba(220,110,100,.12)');
+    g.strokeStyle = 'rgba(90,45,30,.22)'; g.lineWidth = 1.2;
+    for (const s of [-1, 1]) { g.beginPath(); g.moveTo(s * 10, 15 + fo); g.quadraticCurveTo(s * 19, 24 + fo, s * 17, 37 + fo); g.stroke(); }
+    const my = 30 + fo;
+    if (P.mo < 0.06) {
+      g.strokeStyle = '#8e4a48'; g.lineWidth = 2; g.beginPath(); g.moveTo(-14, my - P.sm * 1.5); g.quadraticCurveTo(0, my + 2 + P.sm * 3, 14, my - P.sm * 1.5); g.stroke();
+      E(g, 0, my + 3.5, 9, 2.2, 'rgba(170,90,85,.45)');
+    } else {
+      const ow = 12 + P.mo * 3, oh = 1.5 + P.mo * 9.5, oy = my + oh * 0.35;
+      g.save(); g.beginPath(); g.ellipse(0, oy, ow, oh, 0, 0, 6.2832); g.fillStyle = '#3b1416'; g.fill(); g.clip();
+      g.fillStyle = '#efe9da'; g.fillRect(-ow, oy - oh - 1, ow * 2, oh * 0.45 + 1);
+      const ty = oy + oh * (0.72 - 0.5 * P.tg); E(g, 0, ty, ow * 0.8, oh * 0.55, '#c0605f'); E(g, 0, ty - oh * 0.2, ow * 0.4, oh * 0.15, '#d98a88');
+      if (ps === 'mouth') pvPill(g, 1, ty - oh * 0.3, pv.q, 0.2, 0.85);
+      g.restore(); g.strokeStyle = '#9a5250'; g.lineWidth = 2.2; g.beginPath(); g.ellipse(0, oy, ow, oh, 0, 0, 6.2832); g.stroke();
+    }
+    if (L.stache) { E(g, -7, my - 4, 9, 3, shade(L.hair, -0.1), 0.15); E(g, 7, my - 4, 9, 3, shade(L.hair, -0.1), -0.15); }
+    g.strokeStyle = 'rgba(90,45,30,.2)'; g.lineWidth = 1; g.beginPath(); g.moveTo(-6, my + 16); g.quadraticCurveTo(0, my + 18, 6, my + 16); g.stroke();
+    if (L.fem) { for (let a = 3.45; a <= 6.0; a += 0.2) { const x = Math.cos(a) * 45, y = -4 + Math.sin(a) * 52; E(g, x, y, 15, 13, L.hair);
+        g.strokeStyle = shade(L.hair, -0.18); g.lineWidth = 1; g.beginPath(); g.arc(x + 2, y + 2, 7, 0.5, 2.6); g.stroke(); }
+      E(g, -48, 4, 10, 17, L.hair); E(g, 48, 4, 10, 17, L.hair); }
+    else if (L.bald) { E(g, -8, -40, 18, 8, 'rgba(255,255,255,.13)'); E(g, 14, -38, 2.5, 2, 'rgba(110,60,35,.3)'); }
+    else { g.save(); g.beginPath(); g.rect(-62, -80, 124, 44); g.clip(); E(g, 0, -4, 49, 60, L.hair); g.restore(); }
+    if (L.glasses) { g.strokeStyle = '#2d2a28'; g.lineWidth = 2;
+      for (const s of [-1, 1]) { g.beginPath(); g.roundRect(s * 17 - 13, -18 + fo, 26, 18, 6); g.fillStyle = 'rgba(210,225,240,.10)'; g.fill(); g.stroke();
+        g.strokeStyle = 'rgba(255,255,255,.35)'; g.lineWidth = 1; g.beginPath(); g.moveTo(s * 17 - 8, -14 + fo); g.lineTo(s * 17 - 3, -8 + fo); g.stroke(); g.strokeStyle = '#2d2a28'; g.lineWidth = 2;
+        g.beginPath(); g.moveTo(s * 30, -12 + fo); g.lineTo(s * 45, -8); g.stroke(); }
+      g.beginPath(); g.moveTo(-4, -11 + fo); g.quadraticCurveTo(0, -14 + fo, 4, -11 + fo); g.stroke(); }
+    g.restore();
+    // table, right arm, glass of water, left arm
+    gr = g.createLinearGradient(0, 248, 0, PV_H); gr.addColorStop(0, '#8a6040'); gr.addColorStop(1, '#5e3f28'); g.fillStyle = gr; g.fillRect(0, 248, PV_W, PV_H - 248);
+    g.fillStyle = '#ffffff22'; g.fillRect(0, 248, PV_W, 2);
+    pvArm(g, 160, 214 + sy, P.rx, P.ry, L, 'R', ps === 'hand' ? pv.q : null);
+    const held = t >= PV_GL0 && t < PV_GL1, gx = held ? P.lx + 6 : PV_GLASS[0], gy = held ? P.ly + 22 : PV_GLASS[1], lvl = t >= 5.4 && t < PV_END ? 0.42 : 0.68;
+    g.save(); g.translate(gx, gy); g.rotate(held ? P.gt : 0);
+    g.beginPath(); g.moveTo(-11, 0); g.lineTo(11, 0); g.lineTo(14, -46); g.lineTo(-14, -46); g.closePath(); g.fillStyle = 'rgba(220,235,245,.22)'; g.fill();
+    g.beginPath(); g.moveTo(-11, -1); g.lineTo(11, -1); g.lineTo(11 + 3 * lvl, -46 * lvl); g.lineTo(-11 - 3 * lvl, -46 * lvl); g.closePath(); g.fillStyle = 'rgba(150,190,220,.45)'; g.fill();
+    g.strokeStyle = 'rgba(255,255,255,.65)'; g.lineWidth = 1.2; g.beginPath(); g.moveTo(-11, 0); g.lineTo(11, 0); g.lineTo(14, -46); g.lineTo(-14, -46); g.closePath(); g.stroke();
+    g.strokeStyle = 'rgba(255,255,255,.5)'; g.beginPath(); g.moveTo(-8, -6); g.lineTo(-10, -40); g.stroke(); g.restore();
+    pvArm(g, 320, 214 + sy, P.lx, P.ly, L, 'L', null);
+    // camera look: grain + vignette
+    if (!pv.noise) { const n = document.createElement('canvas'); n.width = n.height = 128; const x = n.getContext('2d'), im = x.createImageData(128, 128);
+      for (let k = 0; k < im.data.length; k += 4) { const v = Math.random() * 255; im.data[k] = im.data[k + 1] = im.data[k + 2] = v; im.data[k + 3] = 255; } x.putImageData(im, 0, 0); pv.noise = n; }
+    g.save(); g.globalAlpha = 0.07; g.globalCompositeOperation = 'overlay'; g.translate(-Math.random() * 128, -Math.random() * 128); g.fillStyle = g.createPattern(pv.noise, 'repeat'); g.fillRect(0, 0, PV_W + 128, PV_H + 128); g.restore();
+    gr = g.createRadialGradient(240, 135, 120, 240, 135, 300); gr.addColorStop(0, '#0000'); gr.addColorStop(1, '#0008'); g.fillStyle = gr; g.fillRect(0, 0, PV_W, PV_H);
+  }
+  // dish camera: the patient's fingers reaching in and lifting the pill out (live view only, never the recorded stills)
+  function dishHand(g, cx, cy, s) {
+    const t = pv.clock - pv.t0; if (t < 0.9 || t > 2.4 || !pv.q) return;
+    const e = u => { u = Math.max(0, Math.min(1, u)); return u * u * (3 - 2 * u); }, tx = cx + pv.q.x * s, ty = cy + pv.q.y * s;
+    const u1 = e((t - 0.9) / 0.6), u2 = e((t - 1.8) / 0.6);
+    const x = cx + 70 + (tx - cx - 70) * u1 + (cx + 40 - tx) * u2, y = -90 + (ty + 90) * u1 + (-110 - ty) * u2;
+    const sk = pv.look.skin, nail = 'rgba(255,236,228,.6)';
+    g.save(); g.translate(x, y); g.shadowColor = '#0008'; g.shadowBlur = 12; g.shadowOffsetY = 8;
+    g.fillStyle = shade(sk, -0.08); g.beginPath(); g.roundRect(-46, -150, 26, 120, 13); g.fill();
+    g.fillStyle = sk; g.beginPath(); g.roundRect(-13, -150, 24, 152, 12); g.fill(); g.shadowColor = 'transparent'; E(g, -1, -9, 7, 9, nail);
+    if (t >= PV_GRAB) pvPill(g, 4, 4, pv.q, pv.q.a, s);
+    g.rotate(0.5); g.shadowColor = '#0008'; g.shadowBlur = 12; g.shadowOffsetY = 8; g.fillStyle = sk; g.beginPath(); g.roundRect(4, -120, 26, 124, 13); g.fill();
+    g.shadowColor = 'transparent'; E(g, 17, -8, 7, 9, nail); g.restore();
+  }
+  function pvTick(now) {
+    requestAnimationFrame(pvTick);
+    if (view !== 'dose' || !dose || !conn || now - pv.last < 33) return;
+    const dt = Math.min(0.1, (now - pv.last) / 1000), live = machine.power && !dose.offline; pv.last = now;
+    if (live) pv.clock += dt;
+    if (pv.lookK !== conn.i) { pv.look = lookOf(conn.i); pv.lookK = conn.i; pv.bg = null; }
+    if (pv.sess !== dose.rec.session) { pv.sess = dose.rec.session; pv.key = null; pv.t0 = null; pv.q = null; pv.lifted = null; }
+    const key = dose.prompt === 'take' && dose.req ? dose.idx + ':' + dose.req.t0 : null;
+    if (key && key !== pv.key) { pv.key = key; pv.t0 = pv.clock + 1; pv.q = dish.pills[0] || null; pv.lifted = null; }   // the patient takes a moment to notice
+    const t = pv.t0 == null ? -1 : pv.clock - pv.t0;
+    if (t >= PV_GRAB && pv.q && !pv.lifted) pv.lifted = pv.q;
+    if (t > PV_END) pv.t0 = null;
+    const cv = $('nzPt'); if (cv && (live || !cv.dataset.drawn)) { drawPatientVid(cv); cv.dataset.drawn = 1; }
+    const st = $('nzPtSt'); if (st) { let cap = ''; if (live && pv.t0 != null) { cap = t < 0 ? 'looking at the pill in the dish' : ''; for (const [t1, s] of PV_CAP) if (t >= t1) cap = s; }
+      if (st.textContent !== (cap ? ' — ' + cap : '')) st.textContent = cap ? ' — ' + cap : ''; }
+    if (live && t > 0.8 && t < 2.6) drawDish($('nzDish'));
+  }
+  requestAnimationFrame(pvTick);
 
   /* ---------------------------------------------------------------- UI */
   const css = `
@@ -5544,7 +5738,7 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
   #nz .med .q{display:flex;align-items:center;gap:4px}
   #nz .med .q span{min-width:22px;text-align:center;font-weight:700;font-size:16px}
   #nz .vid{position:relative;aspect-ratio:16/9;background:radial-gradient(circle at 50% 42%,#33414f 0,#1b232d 45%,#0d1116 100%);border-radius:10px;border:1px solid #2a3340;overflow:hidden;display:flex;align-items:center;justify-content:center}
-  #nz .vid .sil{font-size:70px;opacity:.55}
+  #nz .vid canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
   #nz .vid .live{position:absolute;left:8px;top:8px;font-size:12px;background:#000a;padding:2px 8px;border-radius:10px}
   #nz .vid .live i{display:inline-block;width:8px;height:8px;border-radius:50%;background:#f44;margin-right:5px;animation:nzb 1.2s infinite}
   #nz .vid .cap{position:absolute;left:0;right:0;bottom:0;padding:6px 10px;background:linear-gradient(#0000,#000c);font-size:13px}
@@ -5850,7 +6044,7 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
   setInterval(() => { machineTick(); if (dose && view === 'dose') { const s = $('nzDisp'); if (s && dose.req && dose.req.msg) s.textContent = dose.req.msg; drawDish($('nzDish')); const ds = $('nzDiv'); if (ds) ds.innerHTML = divHtml(); } if (conn) banner(); }, 200);
   const divHtml = () => `Diverter: <b class="${div.pos === 'allow' ? 'alw' : 'rej'}">${div.pos === 'allow' ? 'ALLOW → dish' : 'REJECT → bin'}</b> <span class="muted">(rests in REJECT)</span><br>Reject bin this session: <b>${dose ? dose.binN : 0}</b>${!machine.power ? '<br><span class="err">Machine has no power</span>' : ''}`;
   function confirmPill(result) {
-    const d = dose, it = d.plan[d.idx]; it.st = result === 'taken' ? 'ok' : 'no'; if (result === 'taken') d.taken++;
+    const d = dose, it = d.plan[d.idx]; it.st = result === 'taken' ? 'ok' : 'no'; if (result === 'taken') d.taken++; else pv.t0 = null;   // not taken: the patient stops
     mEvent('nurse_confirm', { result, med: it.med, dispenser: it.k + 1 });
     dish.pills = []; mEvent('dish_cleared', { result, img: dishShot() });
     d.slowShown = false; next();
@@ -5874,8 +6068,8 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
     else if (d.prompt === 'slow') act = `<div class="step warn">No pill yet</div><p>Dispenser #${it.k + 1} has not released a pill after 30 s of machine time. It may be jammed or empty.</p>
         <div class="big"><button id="nzWait">Keep waiting</button><button id="nzRetry">Try again</button><button class="bad" id="nzSkip">Skip</button></div>`;
     else act = `<div class="step">Pill ${d.idx + 1} of ${d.plan.length}</div><p><b>${esc(it.med)}</b> (dispenser #${it.k + 1})${d.req && d.req.tries > 1 ? ` <span class="warn">· attempt ${d.req.tries} (${esc(d.retryMsg)})</span>` : ''}</p><p class="muted" id="nzDisp">${esc(d.req && d.req.msg || 'Dispensing…')}</p>`;
-    body().innerHTML = `<div class="vid"><span class="sil">🧓</span><span class="live"><i></i>LIVE · patient (simulated)</span>
-        <div class="me" id="nzMe">${cam ? '' : '👩‍⚕️'}<small>you → patient</small></div><div class="cap">${esc(p.name)} · ${esc(p.street)}</div>
+    body().innerHTML = `<div class="vid"><canvas id="nzPt" width="640" height="360" aria-label="patient camera (simulated)"></canvas><span class="live"><i></i>LIVE · patient (simulated)</span>
+        <div class="me" id="nzMe">${cam ? '' : '👩‍⚕️'}<small>you → patient</small></div><div class="cap">${esc(p.name)} · ${esc(p.street)}<span id="nzPtSt"></span></div>
         ${!machine.power || d.offline ? `<div class="lost">${!machine.power ? '⚡ Machine offline (no power)' : '📡 Connection lost — reconnecting…'}</div>` : ''}</div>
       <div style="display:flex;gap:6px;margin:6px 0"><button class="sm" id="nzCam">${cam ? 'Stop my webcam' : 'Use my webcam'}</button><span class="muted" style="align-self:center">Your camera is shown to the patient.</span></div>
       <div class="dishrow"><canvas id="nzDish" width="240" height="160" aria-label="dish camera"></canvas><div class="divst" id="nzDiv">${divHtml()}</div></div>
@@ -5884,7 +6078,7 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
       ${d.done ? '' : `<details style="margin-top:8px"><summary class="muted">Test faults</summary><div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap"><button class="sm" id="nzFC"${d.offline || !machine.power ? ' disabled' : ''}>Simulate connection loss</button><button class="sm" id="nzFP"${!machine.power ? ' disabled' : ''}>Simulate power loss</button></div></details>
         ${d.idOk ? '<button class="bad sm" id="nzStop" style="margin-top:8px">Stop dose</button>' : ''}`}<div id="nzNote" class="note muted"></div>`;
     if (cam) { const v = document.createElement('video'); v.autoplay = true; v.muted = true; v.playsInline = true; v.srcObject = cam; $('nzMe').prepend(v); }
-    drawDish($('nzDish'));
+    drawDish($('nzDish')); if (pv.look && pv.lookK === conn.i) { const cv = $('nzPt'); drawPatientVid(cv); cv.dataset.drawn = 1; }
     const on = (id, f) => { const e = $(id); if (e) e.onclick = f; };
     if ($('nzId')) $('nzId').onchange = e => { $('nzGo').disabled = !e.target.checked; };
     on('nzGo', () => { d.idOk = true; mEvent('identity_confirmed', { name: p.name, dob: p.dob }); next(); });
@@ -5954,7 +6148,7 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
   if (!new URLSearchParams(location.search).has('engineer')) enter();
   const catalogOf = () => MEDS.map(m => ({ med: m[0], sig: m[1], dose: m[2], pill: medPill(m) }));
   window.FFNurse = { get catalog() { return catalogOf(); }, medPill: m => medPill(m), enter, exit, search: q => search(q), patient: i => patient(i), medsOf: i => medsOf(i), rxGen: i => rxGen(i), machineId, idToIndex, openPatient, verifyRec,
-    get dir() { return DIR; }, get conn() { return conn; }, get dose() { return dose; }, get div() { return div; }, listRecs };
+    get dir() { return DIR; }, get conn() { return conn; }, get dose() { return dose; }, get div() { return div; }, get pv() { return pv; }, listRecs };
 })();
 </script>
 <script id="ffTuner">/* ============================================================ FoamFeed — Feed tuner + medication profile library
