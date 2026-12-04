@@ -10,3 +10,7 @@ Interactive browser simulation of a twin foam-belt pill singulator: a pill hoppe
 - Desktop: drag to orbit, right-drag to pan, wheel to zoom. Phone: one finger orbits, pinch zooms/pans.
 
 Physics values (foam, friction) are engineering estimates, not measurements.
+
+## Copyright
+
+Copyright (c) 2026 Justin Lewis. All rights reserved. No license is granted; see [LICENSE](LICENSE).
