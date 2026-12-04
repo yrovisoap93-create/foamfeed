@@ -1871,14 +1871,14 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
       while (sn.q.length && sn.q[0] + sn.response_ms * 1e-3 <= now + 1e-12) {
         const on = sn.q[1] === 1, te = sn.q[0] + sn.response_ms * 1e-3; sn.q.splice(0, 2); sn.out = on;
         if (on && sn.offAt != null) { sn.offAt = null; continue; }   // debounce: light for less than min_clear_ms = still the same pill
-        if (on && !sn.blk) { sn.blk = true; sn.tOn = te; sn.Son = sim.S; if (k === C.trigger && C.s1w && C.s1w.length) C.s1w.shift(); if (sn.zone === 'probe') s1Edge(sim, C); if (k === C.trigger && (C.state === 'feeding' || C.state === 'stopping') && !C.s2Hit) { C.s2Hit = true;
+        if (on && !sn.blk) { sn.blk = true; sn.bnc = sn.zone === 'gate' && isSheet(sn) && sn.tClr != null && te - sn.tClr < S3_BOUNCE_MS * 1e-3; sn.tOn = te; sn.Son = sim.S; if (k === C.trigger && C.s1w && C.s1w.length) C.s1w.shift(); if (sn.zone === 'probe') s1Edge(sim, C); if (k === C.trigger && (C.state === 'feeding' || C.state === 'stopping') && !C.s2Hit) { C.s2Hit = true;
           // just-in-time: the pill is still gripped while it crawls past S2 at belt speed; open so the gate is fully open as
           // its tail leaves the conveyor (length from S1, else the largest pill dimension)
           const g = sim.gate, vb = Math.abs(C.rpmRun) * TAU / 60 * P.driveRadius, q = C.p1q.find(x => x.L != null && x.ok), Lp = q ? q.L : 2 * sim.pillType.brad;
           const tOpen = g ? (g.travel - (g.a0 || 0)) / (PI / 3) * g.speed : 0; C.s2OpenAt = te + Math.max(0, (vb > 0 ? Lp / vb : 0) - tOpen - 0.02 - (C.gate_lead_ms || 0) * 1e-3); } if (sn.zone === 'probe') probeEdge(sim, C, k, true, te); }
         else if (!on && sn.blk && sn.offAt == null) { sn.offAt = te; sn.Soff = sim.S; }
       }
-      if (sn.offAt != null && now - sn.offAt >= ((sn.zone === 'gate' && isSheet(sn)) ? Math.max(sn.min_clear_ms ?? 5, S3_BOUNCE_MS) : (sn.min_clear_ms ?? 5)) * 1e-3 - 1e-12) { const te = sn.offAt; sn.offAt = null;
+      if (sn.offAt != null && now - sn.offAt >= (sn.min_clear_ms ?? 5) * 1e-3 - 1e-12) { const te = sn.offAt; sn.offAt = null;
         { if (sn.zone === 'probe') probeEdge(sim, C, k, false, te, sn.Soff);
           // sticky ledger: a pill pulled back up past S1 (backup / reverse) leaves the watch; an S2 shadow that clears takes every
           // staged pill that must have reached the exit by now with it (touching pills give one S2 edge for two or more)
@@ -1889,7 +1889,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
           if (C.mode === 'feed' && C.s1w && C.s1w.length) { const sg = C.rpmRun < 0 ? -1 : 1;
             if (sn.zone === 'probe' && sim.P.rpm * sg < 0) C.s1w.pop();
             else if (k === C.trigger) { const d = stickyDist(sim, C); C.s1w = C.s1w.filter(w => (sim.S - w.Sb) * sg < d); } }
-          const wasArmed = sn.armed; if (sn.armed && sn.count_on === 'clear') pillEvent(sim, C, k); sn.blk = false; sn.armed = false; if (wasArmed) pillClear(sim, C, k, sn.tOn, te); }
+          const wasArmed = sn.armed && !sn.bnc; if (wasArmed) sn.tClr = te; if (wasArmed && sn.count_on === 'clear') pillEvent(sim, C, k); if (sn.bnc) sn.tClr = te; sn.blk = false; sn.armed = false; sn.bnc = false; if (wasArmed) pillClear(sim, C, k, sn.tOn, te); }
       }
       if (sn.blk && !sn.armed && now - sn.tOn >= sn.min_block_ms * 1e-3 - 1e-12) { sn.armed = true; sn.tArm = now; if (sn.count_on !== 'clear') pillEvent(sim, C, k); }
     }
