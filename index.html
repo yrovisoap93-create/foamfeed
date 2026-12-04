@@ -1521,7 +1521,30 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     return { p: [0, 1, 2].map(k => O[k] + x * EX[k] + u * EU[k] + v * EV[k]), d: (fb ? EV : EX).slice(), half: (sn.half_mm || 15) * 1e-3 };
   }
   const _bg = { p: [0, 0, 0], d: [0, 0, 0], half: 0 }, _brot = [0, 0, 0], _bq = [0, 0, 0, 0];   // beamBlocked scratch
+  /* S2 (exit) and S3 (gate) are flat light sheets: a thin slab (thickness beam_mm) spanning the whole opening a pill can fall
+     through (half_mm along the beam line, sheet_mm across it), so a pill bouncing off the old centre line can't slip past.
+     beam: 'line' keeps the old single beam. S1 (probe) stays a line. */
+  const _bsE = [0, 0, 0], _bsN = [0, 0, 0];
+  function sheetBlocked(sim, sn) {
+    const g = sensorGeom(sim, sn, _bg), B = sim.bodies, rb = (sn.beam_mm || 1) * 5e-4, d = g.d, e = _bsE, n = _bsN, rot = _brot, q = _bq;
+    if ((sn.zone || 'exit') === 'gate') { e[0] = d[1]; e[1] = d[0]; e[2] = 0; } else { e[0] = sim.EX[0]; e[1] = sim.EX[1]; e[2] = sim.EX[2]; }
+    n[0] = d[1] * e[2] - d[2] * e[1]; n[1] = d[2] * e[0] - d[0] * e[2]; n[2] = d[0] * e[1] - d[1] * e[0];
+    const nl = Math.hypot(n[0], n[1], n[2]) || 1; n[0] /= nl; n[1] /= nl; n[2] /= nl;
+    const h1 = g.half, h2 = (sn.sheet_mm || 12) * 1e-3;
+    for (let i = 0; i < B.n; i++) {
+      if (!B.alive[i]) continue; const T = B.type[i];
+      const wx = B.px[i] - g.p[0], wy = B.py[i] - g.p[1], wz = B.pz[i] - g.p[2];
+      if (Math.abs(wx * n[0] + wy * n[1] + wz * n[2]) > T.brad + rb || Math.abs(wx * d[0] + wy * d[1] + wz * d[2]) > h1 + T.brad || Math.abs(wx * e[0] + wy * e[1] + wz * e[2]) > h2 + T.brad) continue;
+      q[0] = B.q[i * 4]; q[1] = B.q[i * 4 + 1]; q[2] = B.q[i * 4 + 2]; q[3] = B.q[i * 4 + 3];
+      for (const s of T.spheres) { qmulv(q, s[0], s[1], s[2], rot);
+        const cx = wx + rot[0], cy = wy + rot[1], cz = wz + rot[2], r = s[3];
+        if (Math.abs(cx * n[0] + cy * n[1] + cz * n[2]) < r + rb && Math.abs(cx * d[0] + cy * d[1] + cz * d[2]) < h1 + r && Math.abs(cx * e[0] + cy * e[1] + cz * e[2]) < h2 + r) return true; }
+    }
+    return false;
+  }
+  const isSheet = sn => sn.beam ? sn.beam === 'sheet' : ((sn.zone || 'exit') === 'exit' || sn.zone === 'gate');
   function beamBlocked(sim, sn) {
+    if (isSheet(sn)) return sheetBlocked(sim, sn);
     const g = sensorGeom(sim, sn, _bg), B = sim.bodies, rb = (sn.beam_mm || 1) * 5e-4, d = g.d, rot = _brot, q = _bq;
     for (let i = 0; i < B.n; i++) {
       if (!B.alive[i]) continue; const T = B.type[i];
@@ -1537,15 +1560,37 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   }
   function newSensor(o) { return Object.assign({ on: true, below_mm: 15, side_mm: 0, axis: 'frontback', beam_mm: 1, half_mm: 15, response_ms: 0.5, min_block_ms: 1, min_clear_ms: 5, count_on: 'break' }, o || {}, { raw: false, offAt: null, out: false, q: [], blk: false, armed: false, tOn: 0, count: 0, times: [] }); }
   // vibrator + jam / sticky-pill recovery defaults. Shipped default = the proven legacy behaviour ('s1', both loops off): in A/B
-  // sims vib_mode 'jam' and the sticky loop raised doubles (6 -> 8-11 / 24 doses) - opt-in until that is fixed.
+  // sims vib_mode 'jam' and the sticky loop raised doubles (6 -> 8-11 / 24 doses). After the sticky-ledger fix + train_guard (task3,
+  // 48 doses): Docusate 12 mm softgel 14 (default) vs 16 (jam + both loops), round 8 x 3.5 tablet 10 vs 7 - the owner decides.
+  // task4 (96 doses each): stop_mode 'dist' + vib 'jam' + both loops: softgel 13 doubles / 3 unnoticed (default 26 / 0), round tablet
+  // 15 / 7 (default 17 / 3). Most doubles are two pills side by side: the 13.7 mm belt carries two 7-8 mm pills abreast (REPORT.md).
   // (vib_mode 'jam': the vibrator only runs to shake a jam loose;
   // 'motor' / 's1' = the old vib_with_motor / vib_s1 behaviour)
   const JAM_DEF = { vib_mode: 's1', jam_on: false, jam_s: 5, jam_back_s: 5, jam_retries: 3, jam_pulse_on_s: 0.5, jam_pulse_off_s: 0.5,
-    sticky_on: false, sticky_grace_s: 1, sticky_bump_mm: 3, sticky_bump_ms: 150, sticky_watch_s: 0.5, sticky_back_s: 1, sticky_bumps: 4 };
+    sticky_on: false, sticky_grace_s: 1, sticky_bump_mm: 3, sticky_bump_ms: 150, sticky_watch_s: 0.5, sticky_back_s: 1, sticky_bumps: 4, train_guard: 'auto', stop_mode: 's2', dist_margin_mm: 1.5, dist_jogs: 0, dist_jog_mm: 1.5, dist_jog_wait_s: 0.25 };
+  // train_guard ('auto' = on with vib_mode 'jam' or either loop): pills fed without vibration come down touching nose to tail and
+  // pass S2 as ONE shadow; S2 counts on clear, so the belts kept pushing the whole train out (sims: up to 7 pills in one dose).
+  // When S2 stays dark for more belt travel than one pill can take (largest dimension + S2 depth below the exit + 3 mm) the
+  // belts back off one pill length to pull the gripped follower out of the beam, so the beam clears and the dose is counted.
+  /* stop_mode 'dist' (push by distance; 's2' = run until S2 counts the pill): S1 only detects that a pill arrived and compares its
+     shadow (belt travel while S1 is dark) with the pill's known along-belt sizes (lengthwise L / sideways W; round: W) to pick its
+     orientation. The belts then push it from where S1 first saw its nose to the belt exit + that length + dist_margin_mm and stop,
+     so a follower touching it nose to tail is still gripped. distD = S1 beam's upstream side (the nose darkens the beam there) to
+     the exit. S2 / S3 keep counting; no S2 count within sticky_grace_s of the stop = sticky (sticky loop, else feed on as 's2'). */
+  const distOn = C => C.stop_mode === 'dist';
+  function distD(sim, C) { const sn = C.sensors.find(x => x.on && x.zone === 'probe'); return Math.min(sim.Lc, ((sn && sn.up_mm) ?? 22) * 1e-3) + ((sn && sn.beam_mm) || 1) * 0.5e-3; }
+  function distSet(sim, C, e, sh) {   // sh: shadow travel (m); null = S1 still dark -> the largest candidate for now
+    const ps = sim.pillSpec || {}, cs = ps.shape === 'tablet' || ps.shape === 'sphere' || !((ps.L || 0) > (ps.W || 0)) ? [['round', (ps.W || 8) * 1e-3]] : [['long', ps.L * 1e-3], ['side', ps.W * 1e-3]];
+    let c = cs[0]; for (const x of cs) if (sh == null ? x[1] > c[1] : Math.abs(x[1] - sh) < Math.abs(c[1] - sh)) c = x;
+    const push = distD(sim, C) + c[1] + (C.dist_margin_mm ?? 1.5) * 1e-3;
+    e.sh_mm = sh == null ? null : +(sh * 1e3).toFixed(2); e.orient = sh == null ? c[0] + '?' : sh > 1.6 * c[1] ? 'pair?' : c[0]; e.along_mm = +(c[1] * 1e3).toFixed(2); e.push_mm = +(push * 1e3).toFixed(2); e.stopAt = e.Sb + push * (C.rpmRun < 0 ? -1 : 1);
+    return c[1];
+  }
+  const trainOn = C => distOn(C) ? false : C.train_guard === 'auto' ? (C.vib_mode === 'jam' || C.jam_on === true || C.sticky_on === true) : C.train_guard === true;
   function newCtrl(o) {
     const c = Object.assign({ mode: 'continuous', rpmRun: 12, ramp_ms: 20, stop_delay_ms: 0, timeout_s: 15, gap_ms: 300, vib_with_motor: true, trigger: 0, backup: false, backup_mm: 2, backup_mm_s: 5, backlash_deg: 0.5, gate_close_ms: 10, gate_wait_s: 3, wait_gate: true, snap_on_double: true, release_wait_s: 0.5, gate_open_on: 'jit', probe_check: true, stack_tol_pct: 30, min_gap_mm: 0, gate_lead_ms: 30, vib_s1: true, clear_margin_mm: 3, clear_max_s: 5, clear_retries: 10, cal_pills: 3, ...JAM_DEF }, o || {});
     c.sensors = ((o && o.sensors) || [{}]).map(newSensor);
-    return Object.assign(c, { snap: false, snapPend: false, snapAt: 0, s2q: [], p1q: [], lastProbe: null, clears: 0, tauThr: [], tauArr: [], s3cur: null, extraAtQ: 0, awaitS3: null, closeAt: null, awaitClear: false, lastPlan: null, lastTb: null, reject: null, rejects: 0, lastWin: null, tRel: -1, held: 0, extra: 0, leaks: 0, s1w: [], jam: null, jamRun: 0, jamN: 0, stk: null, exitN: 0, outN: 0, tExit: -1e9, tOut: -1e9, gWant: false, gClr: -1, gMiss: 0, state: 'idle', queue: 0, needs: [], tNext: 0, tStop: 0, cur: null, feeds: [], mRpm: 0, lash: null });
+    return Object.assign(c, { snap: false, snapPend: false, snapAt: 0, s2q: [], p1q: [], lastProbe: null, clears: 0, tauThr: [], tauArr: [], s3cur: null, extraAtQ: 0, awaitS3: null, closeAt: null, awaitClear: false, lastPlan: null, lastTb: null, reject: null, rejects: 0, lastWin: null, tRel: -1, held: 0, extra: 0, leaks: 0, s1w: [], dq: [], dHold: null, dJog: null, jam: null, jamRun: 0, jamN: 0, stk: null, exitN: 0, outN: 0, tExit: -1e9, tOut: -1e9, gWant: false, gClr: -1, gMiss: 0, state: 'idle', queue: 0, needs: [], tNext: 0, tStop: 0, cur: null, feeds: [], mRpm: 0, lash: null });
   }
   const fmt1 = x => (Math.round(x * 10) / 10).toString();
   // where the falling pill crosses the gate plane: measured pill centre path y 16-21 mm (8 mm tablets); the gate front
@@ -1758,7 +1803,8 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     C.exitN++; C.s2q.push(s2rec(sn)); C.lastTb = sn.tOn;   // heading for the open gate; the Out sensor must see it leave (its S1 ledger entry went above)
     if (C.mode !== 'feed') return;
     if (C.cur) { C.cur.n++; C.cur.times.push(now); C.cur.tLast = now; }
-    if (C.state === 'feeding' && C.cur.n >= (C.cur.need || 1)) { C.awaitClear = true; C.state = 'stopping'; C.tStop = now + C.stop_delay_ms * 1e-3; C.cur.tDet = now; }   // a feed of N pills runs on until the N-th is counted
+    if (C.state === 'feeding' && C.cur.n >= (C.cur.need || 1) && distOn(C) && !C.cur.s2fb && (C.cur.dist || []).length < (C.cur.need || 1) && C.dq.length >= (C.cur.need || 1)) { C.awaitClear = true; C.cur.tDet = now; }   // dist: counted, the belts still stop at the push target
+    else if (C.state === 'feeding' && C.cur.n >= (C.cur.need || 1)) { C.awaitClear = true; C.state = 'stopping'; C.tStop = now + C.stop_delay_ms * 1e-3; C.cur.tDet = now; }   // a feed of N pills runs on until the N-th is counted
   }
   /* Jam loop: no pill reaches S1 in jam_s of forward running -> reverse jam_back_s (empties the conveyor back into the
      hopper), then run forward with the vibrator pulsed until S1 sees a pill; jam_retries cycles without one = JAM fault.
@@ -1768,6 +1814,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   function s1Edge(sim, C) {   // S1 saw a pill going down: stage it for the sticky watch, reset the jam timer
     if (C.mode !== 'feed' || C.state === 'clearing' || !C.s1w || !(sim.P.rpm * (C.rpmRun < 0 ? -1 : 1) > 0)) return;
     C.s1w.push({ Sb: sim.S, g: 0 }); C.jamRun = 0;
+    if (distOn(C)) { const e = { Sb: sim.S, t: sim.t }; distSet(sim, C, e, null); C.dq.push(e); }
     if (C.jam) { C.jam = null; C.jamN = 0; if (C.cur) C.cur.tLast = sim.t; }   // the shake worked: vibrator off, normal feed
   }
   // belt travel from S1 seeing a pill's nose to its tail leaving the belt exit (S1 sits up_mm above the bottom idler axis)
@@ -1778,6 +1825,28 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     if (C.jamN >= C.jam_retries) { F.jam = true; C.jam = null; C.state = 'idle'; F.tStop = now; C.tNext = now + C.gap_ms * 1e-3;
       lotReject(C, now, `dispenser jammed: no pill reached S1 after ${C.jamN} reverse-and-shake cycle${C.jamN === 1 ? '' : 's'}`, null, 'JAM'); return; }
     C.jamN++; F.jams = (F.jams || 0) + 1; (F.jamT || (F.jamT = [])).push(now); C.jam = { ph: 'back', t0: now };
+  }
+  function distFeed(sim, C) {   // feed start: forget pills already pushed past their target; a pill sitting in S1 since before the call gets its entry
+    const sg = C.rpmRun < 0 ? -1 : 1, F = C.cur, s1 = C.sensors.find(x => x.on && x.zone === 'probe'); F.dist = [];
+    C.dq = C.dq.filter(e => (sim.S - e.stopAt) * sg < 0);
+    if (s1 && s1.blk && s1.Son != null && !(C.dq.length && !C.dq[C.dq.length - 1].fin)) { const e = { Sb: s1.Son, t: sim.t, early: true }; distSet(sim, C, e, null); C.dq.push(e); }
+  }
+  function distStep(sim, C, now) {   // stop the belts so they come to rest on the need-th staged pill's push target
+    const F = C.cur, need = F.need || 1, sg = C.rpmRun < 0 ? -1 : 1, v = Math.abs(sim.beltSpeed()), stopDist = C.ramp_ms > 0 ? 0.5 * v * C.ramp_ms * 1e-3 : 0;
+    if (C.dHold) { const H = C.dHold, jog = H.j < (C.dist_jogs || 0);   // pushed, waiting for S2: jog dist_jog_mm up to dist_jogs times (a pill hanging below the exit), then sticky
+      if (F.n >= need) { C.dHold = null; C.state = 'stopping'; C.tStop = now; }
+      else if (now - H.t0 >= (jog ? C.dist_jog_wait_s : C.sticky_grace_s)) { C.dHold = null;
+        if (jog) { C.dJog = { to: sim.S + C.dist_jog_mm * 1e-3 * sg, j: H.j + 1 }; F.jogs = (F.jogs || 0) + 1; }
+        else { F.distMiss = (F.distMiss || 0) + 1; F.s2fb = true;   // pushed to target, S2 saw nothing: sticky
+          if (C.sticky_on === true && sim.safety && C.safety_on !== false) { C.stk = { ph: 'bump', k: 1, t0: now, off0: sim.safety.off }; F.sticky = 1; F.stickyT.push(now); } else F.tLast = now; } }
+      return; }
+    if (C.dJog) { if ((C.dJog.to - sim.S) * sg <= stopDist) { C.dHold = { t0: now, j: C.dJog.j }; C.dJog = null; } return; }
+    if (F.s2fb || F.dist.length >= need || C.dq.length < need) return;
+    const e = C.dq[need - 1];
+    if ((e.stopAt - sim.S) * sg > stopDist) return;
+    if (!e.fin) F.distEarly = (F.distEarly || 0) + 1;   // S1 still dark at the decision (pill longer than S1->exit): largest size used
+    for (const x of C.dq.splice(0, need)) F.dist.push({ Sb: +(x.Sb * 1e3).toFixed(2), sh_mm: x.sh_mm, orient: x.orient, along_mm: x.along_mm, push_mm: x.push_mm, stopAt: +(x.stopAt * 1e3).toFixed(2), t: x.t, tStop: now, early: !!x.early, pair: x.pairOf != null });
+    if (F.n >= need) { C.state = 'stopping'; C.tStop = now; } else C.dHold = { t0: now, j: 0 };
   }
   function stickyStep(sim, C, now) {
     const K = C.stk, F = C.cur, bt = C.sticky_bump_ms * 1e-3;
@@ -1805,7 +1874,17 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
         else if (!on && sn.blk && sn.offAt == null) { sn.offAt = te; sn.Soff = sim.S; }
       }
       if (sn.offAt != null && now - sn.offAt >= (sn.min_clear_ms ?? 5) * 1e-3 - 1e-12) { const te = sn.offAt; sn.offAt = null;
-        { if (sn.zone === 'probe') probeEdge(sim, C, k, false, te, sn.Soff); const wasArmed = sn.armed; if (sn.armed && sn.count_on === 'clear') pillEvent(sim, C, k); sn.blk = false; sn.armed = false; if (wasArmed) pillClear(sim, C, k, sn.tOn, te); }
+        { if (sn.zone === 'probe') probeEdge(sim, C, k, false, te, sn.Soff);
+          // sticky ledger: a pill pulled back up past S1 (backup / reverse) leaves the watch; an S2 shadow that clears takes every
+          // staged pill that must have reached the exit by now with it (touching pills give one S2 edge for two or more)
+          if (sn.zone === 'probe' && C.mode === 'feed' && distOn(C) && C.dq && C.dq.length) { const sg = C.rpmRun < 0 ? -1 : 1, e = C.dq[C.dq.length - 1];
+            if (sim.P.rpm * sg < 0) C.dq.pop();   // pulled back up past S1 (backup / reverse): it will be seen again
+            else if (!e.fin) { e.fin = true; const a = distSet(sim, C, e, (sn.Soff - e.Sb) * sg);
+              if (e.orient === 'pair?') { const f = { Sb: e.Sb + a * sg, t: e.t, fin: true, pairOf: e.Sb }; distSet(sim, C, f, (sn.Soff - e.Sb) * sg - a); C.dq.push(f); } } }   // two touching pills: the first is pushed by its own length, the second gets its own entry
+          if (C.mode === 'feed' && C.s1w && C.s1w.length) { const sg = C.rpmRun < 0 ? -1 : 1;
+            if (sn.zone === 'probe' && sim.P.rpm * sg < 0) C.s1w.pop();
+            else if (k === C.trigger) { const d = stickyDist(sim, C); C.s1w = C.s1w.filter(w => (sim.S - w.Sb) * sg < d); } }
+          const wasArmed = sn.armed; if (sn.armed && sn.count_on === 'clear') pillEvent(sim, C, k); sn.blk = false; sn.armed = false; if (wasArmed) pillClear(sim, C, k, sn.tOn, te); }
       }
       if (sn.blk && !sn.armed && now - sn.tOn >= sn.min_block_ms * 1e-3 - 1e-12) { sn.armed = true; sn.tArm = now; if (sn.count_on !== 'clear') pillEvent(sim, C, k); }
     }
@@ -1815,7 +1894,8 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     if (C.p1q.length) { const sn1 = C.sensors.find(x => x.zone === 'probe'), lim = Math.min(sim.Lc, ((sn1 && sn1.up_mm) ?? 22) * 1e-3) + 0.02, sg = C.rpmRun < 0 ? -1 : 1;   // ledger: drop pills that must have left long ago (slipped out unseen)
       while (C.p1q.length && (sim.S - C.p1q[0].Sb) * sg > lim) C.p1q.shift(); }
     if (C.state === 'idle' && C.queue > 0 && now >= C.tNext) { C.queue--; C.state = 'feeding'; C.cur = { t0: now, tLast: now, need: Math.max(1, Math.round(C.needs.length ? C.needs.shift() : (C.pills_per_feed || 1))), n: 0, tDet: -1, tStop: -1, timeout: false, times: [], jams: 0, jam: false, jamT: [], sticky: 0, stickyFreed: false, stickyT: [] }; C.feeds.push(C.cur); if (C.feeds.length > 5000) C.feeds.shift();
-      C.snap = false; C.snapPend = false; C.closeAt = null; C.awaitClear = false; C.awaitS3 = null; C.s2Hit = false; C.jam = null; C.jamRun = 0; C.jamN = 0; C.stk = null;
+      C.snap = false; C.snapPend = false; C.closeAt = null; C.awaitClear = false; C.awaitS3 = null; C.s2Hit = false; C.jam = null; C.jamRun = 0; C.jamN = 0; C.stk = null; C.trn = null; if (C.s1w) for (const w of C.s1w) w.g = 0;   // sticky grace counts per feed
+      C.dHold = null; C.dJog = null; if (distOn(C)) distFeed(sim, C);
       if (C.probe_check && C.state === 'feeding') gapCheck(sim, C);   // pills left staged by the last feed sitting nose-to-tail
       // pill(s) held on the closed gate: open ONLY the gate and let the Out sensor count them; the belts run only if
       // S3 sees nothing (or too few) within release_wait_s of the gate being fully open, and then run until S3 is satisfied
@@ -1833,6 +1913,8 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     if (C.jam && C.jam.ph === 'back' && now - C.jam.t0 >= C.jam_back_s && C.mRpm === 0 && P.rpm === 0) { C.jam.ph = 'shake'; C.jam.t1 = now; C.s1w.length = 0; C.p1q.length = 0; C.jamRun = 0; }   // conveyor emptied back into the hopper
     if (C.state === 'feeding' && !C.jam && !C.stk && now - C.cur.tLast > C.timeout_s) {   // timeout counts from the start or the last pill counted
       C.cur.timeout = true; C.state = 'idle'; C.cur.tStop = now; C.tNext = now + C.gap_ms * 1e-3; }
+    if ((C.dHold || C.dJog) && C.state !== 'feeding') { C.dHold = null; C.dJog = null; }
+    if (distOn(C) && C.state === 'feeding' && C.cur && !C.jam && !C.stk && !C.trn) distStep(sim, C, now);
     if (C.state === 'stopping' && now >= C.tStop && !C.stk) {
       if (C.backup && C.backup_mm > 0 && C.backup_mm_s > 0 && (C.cur.need || 1) === 1) { C.state = 'backup'; C.Spk = sim.S; C.bStop = false; }   // backup (single-pill feeds only): reverse the belts a set distance to pull the next pill back
       else { C.state = 'idle'; C.cur.tStop = now; C.tNext = now + C.gap_ms * 1e-3; }
@@ -1874,7 +1956,13 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     // a called feed holds the belts (and vibrator) until the gate is fully open, so the pill never meets a half-open gate
     const gHold = C.state === 'feeding' && C.wait_gate && C.gate_open_on === 'call' && sim.gate && (sim.gate.ang < sim.gate.travel - 1e-6 && !sim.gate.stall);
     const sHold = C.state === 'feeding' && sim.safety && C.safety_on !== false && C.cur && C.cur.n < (C.cur.need || 1) && sim.safety.off < sim.safety.push - 1e-5;
-    const run = !gHold && !sHold && (C.state === 'feeding' || C.state === 'stopping' || C.state === 'backup' || C.state === 'clearing'), tgt = C.jam && C.jam.ph === 'back' ? (now - C.jam.t0 < C.jam_back_s ? -C.rpmRun : 0) : C.stk ? (C.stk.ph === 'back' && now - C.stk.tb < C.sticky_back_s ? -C.rpmRun : 0) : C.state === 'clearing' ? (C.clrStop ? 0 : -C.rpmRun) : C.state === 'backup' ? (C.bStop ? 0 : -sgnF * rpmB) : run ? C.rpmRun : 0;
+    // train guard (see trainOn): S2 dark for longer than one pill -> back off one pill length, then feed on (max 3 per feed)
+    if (C.trn && (C.state !== 'feeding' || C.jam || C.stk)) C.trn = null;
+    if (C.trn) { if ((C.trn.S0 - sim.S) * sgnF >= C.trn.d) C.trn.stop = true; if (C.trn.stop && C.mRpm === 0 && P.rpm === 0) { C.trn = null; C.trnS = sim.S; } }
+    else if (C.state === 'feeding' && C.cur && !C.jam && !C.stk && trainOn(C)) { const s2 = C.sensors[C.trigger], ps = sim.pillSpec || {}, Lm = Math.max(ps.L || 0, ps.W || 0, ps.T || 0) * 1e-3;
+      if (s2 && s2.on && s2.blk && (C.cur.trains || 0) < 3) { const ref = C.trnRef === s2.Son ? C.trnS : s2.Son;
+        if ((sim.S - ref) * sgnF >= Lm + (s2.below_mm || 0) * 1e-3 + 3e-3) { C.trn = { S0: sim.S, d: Lm, stop: false }; C.trnRef = s2.Son; C.cur.trains = (C.cur.trains || 0) + 1; (C.cur.trainT || (C.cur.trainT = [])).push(now); } } }
+    const run = !gHold && !sHold && (C.state === 'feeding' || C.state === 'stopping' || C.state === 'backup' || C.state === 'clearing'), tgt = C.jam && C.jam.ph === 'back' ? (now - C.jam.t0 < C.jam_back_s ? -C.rpmRun : 0) : C.stk ? (C.stk.ph === 'back' && now - C.stk.tb < C.sticky_back_s ? -C.rpmRun : 0) : C.trn ? (C.trn.stop ? 0 : -C.rpmRun) : C.dHold ? 0 : C.state === 'clearing' ? (C.clrStop ? 0 : -C.rpmRun) : C.state === 'backup' ? (C.bStop ? 0 : -sgnF * rpmB) : run ? C.rpmRun : 0;
     if (C.ramp_ms > 0) { const dr = rate * dt; C.mRpm += Math.max(-dr, Math.min(dr, tgt - C.mRpm)); if (Math.abs(C.mRpm) < 1e-9) C.mRpm = 0; } else C.mRpm = tgt;
     // gear backlash (worm 20:1 + belt pulley), lumped at the output shaft: the motor turns freely through the play
     // after a reversal before the teeth re-engage and the belts / cams move. lash = position inside the play window.
@@ -1887,7 +1975,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     if (C.state === 'feeding' && C.cur && hasS1 && !C.stk) {
       const fwd = run && P.rpm * sgnF > 0;
       if (C.jam_on === true && fwd && (!C.jam || C.jam.ph === 'shake') && C.s1w.length < Math.max(1, (C.cur.need || 1) - C.cur.n) && (C.jamRun += dt) >= C.jam_s) jamStart(sim, C, now);
-      else if (C.sticky_on === true && !C.jam && fwd && C.s1w.length && sim.safety && C.safety_on !== false) { const w = C.s1w[0];
+      else if (C.sticky_on === true && !C.jam && !C.trn && fwd && (!distOn(C) || C.cur.s2fb) && C.s1w.length && sim.safety && C.safety_on !== false && !C.sensors[C.trigger].blk) { const w = C.s1w[0];   // S2 dark = a pill is going out, not stuck
         if ((sim.S - w.Sb) * sgnF >= stickyDist(sim, C) && (w.g += dt) > C.sticky_grace_s) { C.stk = { ph: 'bump', k: 1, t0: now, off0: sim.safety.off }; C.cur.sticky = 1; C.cur.stickyT.push(now); } }
     }
     const vm = C.vib_mode || 's1';
@@ -2682,7 +2770,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     const best = (finals.length ? finals : ranking)[0], baseC = cands[0];
     return { stopped: stop, plan: P, space: space.map(s => s.key), seeds, elapsed_s: (Date.now() - t0) / 1000, jobs: jobsDone.n, best: best ? view(best) : null, base: baseC.trials.length ? view(baseC) : null, ranking: ranking.slice(0, 20).map(view) };
   }
-  return { JAM_DEF, TUNE_CTRL_KEYS, beltXc, beltOff, beltBack, hullTab, KNOB_HOLES, KNOB_DIR, KNOB_FACE_V, knobInsFor, knobClearAt, createSim, gelTackFactor, tuneSearch, TUNE_SPACE, TUNE_PRESETS, wilsonUB, tuneTrial, tuneScore, tuneSum, specDecode, TUNE_W, gateStroke, safetyAutoPush, safetyWidth, gateBlockTimeOpen, exitPlan, exitModel, pctl: (a, p) => pct(a, p), gateTravelFor, rayTri, dustUpdate, dustLand, dustRayY, dustGateDown, dustMovers, beltPoint, newCtrl, newSensor, sensorGeom, triGrid, autoGap, singFrame, dustCover, dustAgg, feedStats, PILL_MATS, DUST_KAPPA, throatMesh, normThroat, THROAT0, frontProfile, uMap, setGeom0, glassMesh, glassBoxes, xformShell, shellMap, shellPart, cutBeltSlot, normGeom, GEOM0, vShift, CSET_T, GLASS, texH, makePillType, foamStress, foamFromPreset, FOAMS, shore00ToE, EToShore00, DEFAULTS, normSpec, buildBeltTables, depthFn, rng, closestPtTri };
+  return { beamBlocked, JAM_DEF, TUNE_CTRL_KEYS, beltXc, beltOff, beltBack, hullTab, KNOB_HOLES, KNOB_DIR, KNOB_FACE_V, knobInsFor, knobClearAt, createSim, gelTackFactor, tuneSearch, TUNE_SPACE, TUNE_PRESETS, wilsonUB, tuneTrial, tuneScore, tuneSum, specDecode, TUNE_W, gateStroke, safetyAutoPush, safetyWidth, gateBlockTimeOpen, exitPlan, exitModel, pctl: (a, p) => pct(a, p), gateTravelFor, rayTri, dustUpdate, dustLand, dustRayY, dustGateDown, dustMovers, beltPoint, newCtrl, newSensor, sensorGeom, triGrid, autoGap, singFrame, dustCover, dustAgg, feedStats, PILL_MATS, DUST_KAPPA, throatMesh, normThroat, THROAT0, frontProfile, uMap, setGeom0, glassMesh, glassBoxes, xformShell, shellMap, shellPart, cutBeltSlot, normGeom, GEOM0, vShift, CSET_T, GLASS, texH, makePillType, foamStress, foamFromPreset, FOAMS, shore00ToE, EToShore00, DEFAULTS, normSpec, buildBeltTables, depthFn, rng, closestPtTri };
 });
 </script>
 <script>/* FoamFeed app: WebGL2 renderer + UI around engine.js (FF) */
@@ -3344,7 +3432,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   }
   function syncCtrlUI() {
     const c = ctS(), sn = c.sensors[c.sel];
-    $('ctMode').value = c.mode; $('ctN').value = c.n; $('btnFeed').textContent = `▶ Dispense ${c.n} pill${c.n === 1 ? '' : 's'}`; $('ctVib').checked = !!c.vib_with_motor; $('ctVibS1').checked = c.vib_s1 !== false; $('snSel').value = c.sel; $('jmVib').value = c.vib_mode || 's1'; $('jmOn').checked = c.jam_on === true; $('stOn').checked = c.sticky_on === true; for (const [id, k] of JM_IDS) { $(id).value = c[k]; $(id + 'V').textContent = c[k]; }
+    $('ctMode').value = c.mode; $('ctN').value = c.n; $('btnFeed').textContent = `▶ Dispense ${c.n} pill${c.n === 1 ? '' : 's'}`; $('ctVib').checked = !!c.vib_with_motor; $('ctVibS1').checked = c.vib_s1 !== false; $('snSel').value = c.sel; $('jmVib').value = c.vib_mode || 's1'; $('jmOn').checked = c.jam_on === true; $('stOn').checked = c.sticky_on === true; $('stMode').value = c.stop_mode || 's2'; $('stMargin').value = c.dist_margin_mm ?? 1.5; $('stMarginV').textContent = c.dist_margin_mm ?? 1.5; for (const [id, k] of JM_IDS) { $(id).value = c[k]; $(id + 'V').textContent = c[k]; }
     $('ctBack').checked = !!c.backup; $('gtWaitOpen').checked = c.wait_gate !== false; $('gtOpenOn').value = c.gate_open_on || 'jit'; $('pbOn').checked = c.probe_check !== false; for (const [id, v] of [['pbTol', c.stack_tol_pct ?? 30], ['pbGap', c.min_gap_mm ?? 0], ['pbTries', c.clear_retries ?? 10], ['gtLead', c.gate_lead_ms ?? 30], ['pbCal', c.cal_pills ?? 3]]) { $(id).value = v; $(id + 'V').textContent = v; } $('gtSnap').checked = c.snap_on_double !== false; for (const [id, v] of [['gtRel', c.release_wait_s ?? 0.5], ['gtClose', c.gate_close_ms], ['gtWait', c.gate_wait_s], ['gtTrav', c.gate_stroke_mm ?? 17], ['gtSpd', c.gate_speed], ['ctBackMm', c.backup_mm], ['ctBackV', c.backup_mm_s], ['ctLash', c.backlash_deg], ['ctDelay', c.stop_delay_ms], ['ctRamp', c.ramp_ms], ['ctTimeout', c.timeout_s], ['ctGap', c.gap_ms], ['snSide', sn.side_mm], ['snBeam', sn.beam_mm], ['snResp', sn.response_ms], ['snMin', sn.min_block_ms], ['snClr', sn.min_clear_ms ?? 5]]) { $(id).value = v; $(id + 'V').textContent = v; }
     { const z = sn.zone || 'exit', e = $('snBelow'), R = z === 'probe' ? [2, +(sim.Lc * 1e3).toFixed(1), 0.5] : z === 'entry' ? [-10, 20, 0.5] : z === 'gate' ? [1, 7, 0.5] : [0, 40, 0.5], v = z === 'exit' ? sn.below_mm : z === 'probe' ? (sn.up_mm ?? 22) : (sn.pos_mm ?? (z === 'gate' ? 4 : 0));
       e.min = R[0]; e.max = R[1]; e.step = R[2]; e.value = v; $('snBelowV').textContent = v; $('snBelowL').textContent = z === 'probe' ? 'Position (up from bottom idler)' : z === 'entry' ? 'Position (above top idler)' : z === 'gate' ? 'Position (below gate)' : 'Position (down chute)'; }
@@ -3377,8 +3465,12 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
       + '<div class="row"><label for="stOn" title="a pill S1 saw that never drops off the belt (stuck to the foam): stop the belts and bump the safety gate (a quick tap toward closed and back). When S2 or S3 sees the pill fall, the safety gate shuts and the belts back up so no second pill follows. If the bumps do not free it, the jam recovery takes over">Sticky-pill recovery</label><input type="checkbox" id="stOn" style="justify-self:start"></div>'
       + rg('stGrace', 'Stuck after', 'extra time allowed after the pill should have dropped off the belt (from S1, belt speed and pill length) before it counts as stuck', 0.2, 5, 0.1, 1, ' s')
       + rg('stMm', 'Bump stroke', 'how far each bump pulls the safety gate toward closed (and back, in 150 ms)', 0.5, 6, 0.5, 3, ' mm')
-      + rg('stBumps', 'Bumps', 'bumps to try before handing over to the jam recovery', 1, 10, 1, 4, '')); }
+      + rg('stBumps', 'Bumps', 'bumps to try before handing over to the jam recovery', 1, 10, 1, 4, '')
+      + '<div class="row"><label for="stMode" title="when the belts stop for a dose. When S2 counts the pill (default): run until the pill has fallen past S2. After pushing a set distance (experimental): S1 only notices that a pill arrived and compares its shadow with the pill’s known sizes to tell lengthwise from sideways; the belts then push it from S1 to the belt exit plus its length plus the margin, and stop, so a pill touching it from behind stays gripped. S2 and S3 still count every pill; if S2 sees nothing after the push, the sticky-pill recovery takes over (or the belts feed on until S2 counts it)">Stop the belts</label><select id="stMode" style="grid-column:2/4"><option value="s2">When S2 counts the pill (default)</option><option value="dist">After pushing the pill a set distance (S1 + pill size)</option></select></div>'
+      + rg('stMargin', 'Push margin', 'extra belt travel past the pill’s own length (push-by-distance stop only). Larger = surer drop, but a touching follower creeps further toward the exit', 0, 5, 0.1, 1.5, ' mm')); }
   for (const [id, k] of JM_IDS) hook(id, v => { ctS()[k] = +v; applyCtrl(); });
+  $('stMode').onchange = () => { ctS().stop_mode = $('stMode').value; applyCtrl(); };
+  hook('stMargin', v => { ctS().dist_margin_mm = +v; applyCtrl(); });
   $('jmVib').onchange = () => { ctS().vib_mode = $('jmVib').value; applyCtrl(); };
   $('jmOn').onchange = () => { ctS().jam_on = $('jmOn').checked; applyCtrl(); };
   $('stOn').onchange = () => { ctS().sticky_on = $('stOn').checked; applyCtrl(); };
@@ -3448,7 +3540,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     $('btnFeed').disabled = !!C.reject;
     if (sim.gate) { const w = C.lastWin, p = C.lastPlan, need = FFx.gateBlockTimeOpen(sim), n = C.tauThr.length;
       $('r_win').textContent = (p ? `last pill ${fmt(p.L * 1e3, 1)} mm long (S2${p.gripped ? ' × belt speed' : ' × free-drop speed'}${p.Lok ? '' : ' — not plausible for this pill, not used'}) · exit→gate top ${fmt(p.drop_mm, 0)} mm · ` : '') + (n >= 3 ? `gate starts closing ${fmt(FFx.pctl(C.tauThr, 0.8) * 1e3, 0)} ms after S2 clears (learned, ${n} pills)` : `learning exit timing (${n}/3) — closing on S3 meanwhile`) + ` · gate to drop path ${fmt(need * 1e3, 0)} ms` + (w ? ` · last double: ${w.ok ? 'CAUGHT' : 'REJECT'} (gate across in ${fmt(Math.min(9999, (w.tEdge - w.t) * 1e3), 0)} ms, pill at gate in ${fmt((w.tArr - w.t) * 1e3, 0)} ms)` : ''); }
-    $('r_ct').textContent = C.reject ? (C.reject.kind === 'JAM' ? 'LOCKED — dispenser JAMMED' : 'LOCKED — lot rejected') : C.mode === 'feed' && C.stk ? (C.stk.ph === 'back' ? 'STICKY: pill freed — safety gate shut, backing up' : `STICKY: bump ${C.stk.k}/${C.sticky_bumps}`) : C.mode === 'feed' && C.jam ? `JAM ${C.jamN}/${C.jam_retries}: ` + (C.jam.ph === 'back' ? 'reversing' : 'shaking (pulsed)') : C.mode === 'logic' ? 'custom logic' + (C.logicErr ? ' · error' : '') : C.mode !== 'feed' ? 'continuous · belts running' : C.state === 'release' ? (C.tRel < 0 ? 'releasing held pill — opening gate only' : `releasing held pill — gate open, belts start in ${fmt(Math.max(0, C.release_wait_s - (sim.t - C.tRel)), 1)} s if S3 sees nothing`) : C.state === 'feeding' && sim.gate && C.wait_gate && sim.P.rpm === 0 && sim.gate.ang < sim.gate.travel - 1e-6 && !sim.gate.stall ? 'opening gate — belts start when open' : C.state === 'feeding' ? `FEEDING${C.cur.need > 1 ? ' pill ' + Math.min(C.cur.n + 1, C.cur.need) + ' of ' + C.cur.need : ''} ${fmt(sim.t - C.cur.t0, 1)} s · ${fmt(Math.abs(P.rpm), 0)} rpm${C.queue ? ' · ' + C.queue + ' queued' : ''}` : C.state === 'stopping' ? 'pill seen — stopping' : C.state === 'clearing' ? `double at S1 — reversing into hopper ${fmt((C.cur && C.cur.cleared || 0) * 1e3, 1)} / ${fmt(C.clrNeed * 1e3, 1)} mm (try ${C.cur ? C.cur.clears : 1})` : C.state === 'backup' ? `backing up ${fmt((C.cur && C.cur.backed || 0) * 1e3, 1)} / ${fmt(C.backup_mm, 1)} mm` : `stopped${C.queue ? ' · next in ' + fmt(Math.max(0, C.tNext - sim.t), 1) + ' s (' + C.queue + ' queued)' : ' · ready'}${P.rpm !== 0 ? ' (ramping down)' : ''}`;
+    $('r_ct').textContent = C.reject ? (C.reject.kind === 'JAM' ? 'LOCKED — dispenser JAMMED' : 'LOCKED — lot rejected') : C.mode === 'feed' && C.stk ? (C.stk.ph === 'back' ? 'STICKY: pill freed — safety gate shut, backing up' : `STICKY: bump ${C.stk.k}/${C.sticky_bumps}`) : C.mode === 'feed' && C.jam ? `JAM ${C.jamN}/${C.jam_retries}: ` + (C.jam.ph === 'back' ? 'reversing' : 'shaking (pulsed)') : C.mode === 'logic' ? 'custom logic' + (C.logicErr ? ' · error' : '') : C.mode !== 'feed' ? 'continuous · belts running' : C.state === 'release' ? (C.tRel < 0 ? 'releasing held pill — opening gate only' : `releasing held pill — gate open, belts start in ${fmt(Math.max(0, C.release_wait_s - (sim.t - C.tRel)), 1)} s if S3 sees nothing`) : C.state === 'feeding' && sim.gate && C.wait_gate && sim.P.rpm === 0 && sim.gate.ang < sim.gate.travel - 1e-6 && !sim.gate.stall ? 'opening gate — belts start when open' : C.state === 'feeding' && C.stop_mode === 'dist' && C.dHold ? 'pushed — waiting for S2 to see the pill' : C.state === 'feeding' && C.stop_mode === 'dist' && !C.cur.s2fb && C.dq && C.dq.length >= (C.cur.need || 1) ? `pushing ${fmt(C.dq[(C.cur.need || 1) - 1].push_mm, 1)} mm (${{ long: 'lengthwise', side: 'sideways', round: 'round', 'pair?': 'two touching?' }[C.dq[(C.cur.need || 1) - 1].orient] || 'S1 still dark'})` : C.state === 'feeding' ? `FEEDING${C.cur.need > 1 ? ' pill ' + Math.min(C.cur.n + 1, C.cur.need) + ' of ' + C.cur.need : ''} ${fmt(sim.t - C.cur.t0, 1)} s · ${fmt(Math.abs(P.rpm), 0)} rpm${C.queue ? ' · ' + C.queue + ' queued' : ''}` : C.state === 'stopping' ? 'pill seen — stopping' : C.state === 'clearing' ? `double at S1 — reversing into hopper ${fmt((C.cur && C.cur.cleared || 0) * 1e3, 1)} / ${fmt(C.clrNeed * 1e3, 1)} mm (try ${C.cur ? C.cur.clears : 1})` : C.state === 'backup' ? `backing up ${fmt((C.cur && C.cur.backed || 0) * 1e3, 1)} / ${fmt(C.backup_mm, 1)} mm` : `stopped${C.queue ? ' · next in ' + fmt(Math.max(0, C.tNext - sim.t), 1) + ' s (' + C.queue + ' queued)' : ' · ready'}${P.rpm !== 0 ? ' (ramping down)' : ''}`;
     $('r_ct').style.color = C.jam || C.stk ? '#fc6' : C.state === 'feeding' ? '#7d9' : C.state === 'stopping' || C.state === 'backup' ? '#fc6' : '';
     { const nm = { entry: 'Entry', probe: 'Probe', exit: 'Exit', gate: 'Out' }; $('r_sens').textContent = C.sensors.map((x, i) => x.on ? `${nm[x.zone] || 'S' + (i + 1)}${i === C.trigger ? '*' : ''} ${x.out ? '■' : '□'} ${x.count}` : null).filter(Boolean).join(' · ') || 'none on'; }
     if (sim.gate) { const g = sim.gate, L = g.link, s_ = g.off * 1e3 - (g.base || 0), deg = (g.ang - (g.a0 || 0)) * 180 / PI, mov = Math.abs(g.vel) > 1e-5;
