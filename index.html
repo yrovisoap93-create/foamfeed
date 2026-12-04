@@ -6888,6 +6888,149 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ui); else ui();
 })();
 </script>
+<script id="ffRel">/* ============================================================ FoamFeed — Reliability report
+   One click: run many headless doses of one pill (or the 5 standard test pills) on the CURRENT design and settings, in
+   background web workers, and get one readout: single pills, doubles (and how many the machine did not notice), jams,
+   false rejects and time per pill, each with a 95 % upper bound so small samples are not over-trusted.
+   Same trial as the Feed tuner and foamfeed-bench (FF.tuneTrial), seeds 101, 138, ... so results are repeatable.
+   CPU: uses the number of worker threads you pick (default 2, so the computer stays usable); the interactive sim pauses
+   while it runs. Reports are kept in this browser (last 20). In-page API: window.FFReport.run({ pill, doses, workers }). */
+(() => {
+  'use strict';
+  const FF = window.__FF, E = window.FF; if (!FF || !E || !E.tuneTrial) return;
+  const $ = id => document.getElementById(id);
+  const esc = x => String(x ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const KEY = 'ffRelReports1', PER = 6;   // doses per trial (one fresh cartridge load each)
+  const TEST_PILLS = [
+    { name: 'Round tablet 6 mm', pill: { shape: 'tablet', W: 6, L: 6, T: 3 } },
+    { name: 'Round tablet 8 mm', pill: { shape: 'tablet', W: 8, L: 8, T: 3.5 } },
+    { name: 'Round tablet 9 mm', pill: { shape: 'tablet', W: 9, L: 9, T: 4 } },
+    { name: 'Softgel 12×7 mm', pill: { shape: 'capsule', W: 7, L: 12, T: 7, mat: 'softgel' } },
+    { name: 'Caplet 14×7 mm', pill: { shape: 'capsule', W: 7, L: 14, T: 5 } }];
+  const cores = Math.max(1, (navigator.hardwareConcurrency || 4) - 2);
+  const ui = { target: 'run', doses: 48, workers: Math.min(2, cores) };
+  let job = null, hist = (() => { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) { return []; } })();
+  const saveHist = () => { try { localStorage.setItem(KEY, JSON.stringify(hist.slice(0, 20))); } catch (e) {} };
+  const catalog = () => (window.FFNurse && FFNurse.catalog) ? FFNurse.catalog : [];
+
+  function engineText() { for (const s of document.scripts) if (s.textContent.trimStart().startsWith('/* FoamFeed engine')) return s.textContent; throw new Error('engine script not found'); }
+  function pool(n, spec) {
+    const url = URL.createObjectURL(new Blob([engineText() + `\n;let __s = null; self.onmessage = e => { const m = e.data; if (m.spec) { __s = m.spec; return; }
+      try { self.postMessage({ id: m.id, r: self.FF.tuneTrial(__s, m.soft, m.opts) }); } catch (err) { self.postMessage({ id: m.id, err: String(err && err.stack || err) }); } };`], { type: 'text/javascript' }));
+    const P = { ws: [], q: [], wait: new Map(), seq: 0 };
+    const pump = () => { for (const w of P.ws) { if (w.busy || !P.q.length) continue; const j = P.q.shift(); w.busy = true; P.wait.set(j.id, j); w.postMessage({ id: j.id, soft: j.soft, opts: j.opts }); } };
+    for (let i = 0; i < n; i++) { const w = new Worker(url); w.busy = false; w.postMessage({ spec });
+      w.onmessage = e => { const m = e.data, j = P.wait.get(m.id); P.wait.delete(m.id); w.busy = false; if (j) m.err ? j.rej(new Error(m.err)) : j.res(m.r); pump(); };
+      w.onerror = e => { e.preventDefault(); w.busy = false; pump(); };
+      P.ws.push(w); }
+    P.run = (soft, opts) => new Promise((res, rej) => { P.q.push({ id: ++P.seq, soft, opts, res, rej }); pump(); });
+    P.kill = () => { for (const w of P.ws) w.terminate(); for (const [, j] of P.wait) j.rej(new Error('stopped')); P.q.forEach(j => j.rej(new Error('stopped'))); P.q.length = 0; P.wait.clear(); URL.revokeObjectURL(url); };
+    return P;
+  }
+  const soft = () => { const b = FF.softGet(); return { rpm: b.rpm, vib: { on: b.vib.on, freq: b.vib.freq, accel_g: b.vib.accel_g }, ctrl: b.ctrl }; };
+  const holdSim = () => { const was = FF.paused; if (!was && $('btnPause')) $('btnPause').click(); return () => { if (!was && FF.paused && $('btnPause')) $('btnPause').click(); }; };
+  function targets() {
+    if (ui.target === 'all') return TEST_PILLS.map(t => ({ name: t.name, pill: t.pill }));
+    if (ui.target.startsWith('tp:')) { const t = TEST_PILLS[+ui.target.slice(3)]; if (t) return [{ name: t.name, pill: t.pill }]; }
+    if (ui.target.startsWith('cat:')) { const m = catalog().find(x => x.med === ui.target.slice(4)); if (m) return [{ name: m.med, pill: m.pill }]; }
+    const B = FF.BANK, u = B && B.units[B.cur]; return [{ name: (u && u.med) || 'Running dispenser', pill: null }];
+  }
+  // summary of trials: counts, rates, 95 % upper bounds, time per pill
+  function summarize(trials) {
+    const d = trials.flatMap(t => t.doses || []), n = d.length, c = f => d.filter(f).length;
+    const s = { n, singles: c(x => x.out === 1 && !x.esc), doubles: c(x => x.out > 1), undetected: c(x => x.out > 1 && !x.detected), jams: c(x => x.out === 0 && !x.esc), escaped: c(x => x.esc > 0), falseRejects: c(x => x.out === 1 && x.rejects > 0) };
+    for (const k of ['doubles', 'undetected', 'jams', 'falseRejects']) s[k + 'UB'] = n ? E.wilsonUB(s[k], n) : 1;
+    const tt = d.map(x => x.ttp).filter(x => x != null).sort((a, b) => a - b);
+    s.ttpMean = tt.length ? tt.reduce((a, b) => a + b, 0) / tt.length : null; s.ttp90 = tt.length ? tt[Math.min(tt.length - 1, Math.floor(0.9 * tt.length))] : null;
+    s.verdict = !n ? '–' : s.undetected ? 'FAIL — a double reached the patient unnoticed' : s.doubles ? 'WARN — doubles (all caught by the sensors)' : s.jams > 0.1 * n ? 'WARN — jams in more than 10 % of doses' : 'PASS';
+    return s;
+  }
+  async function run(cfg) {
+    if (job) throw new Error('a report is already running');
+    cfg = Object.assign({ doses: ui.doses, workers: ui.workers }, cfg || {});
+    const T = cfg.pill ? [{ name: cfg.name || 'pill', pill: cfg.pill }] : targets(), nT = Math.max(1, Math.ceil(cfg.doses / PER)), spec = FF.benchSpec(), sf = soft();
+    job = { stop: false, done: 0, total: nT * T.length, t0: Date.now(), resume: holdSim(), rows: T.map(t => ({ name: t.name, pill: t.pill, trials: [] })) };
+    const P = pool(Math.max(1, Math.min(cores, cfg.workers)), spec); job.kill = () => P.kill(); render();
+    try {
+      await Promise.all(job.rows.flatMap(r => Array.from({ length: nT }, (_, i) => P.run(sf, Object.assign({ seed: 101 + i * 37, doses: PER, load: PER + 2 }, r.pill ? { pill: r.pill } : {}))
+        .then(x => { r.trials.push(x); job.done++; render(); }, () => {}))));
+    } finally {
+      P.kill(); const rep = { at: new Date().toISOString(), stopped: job.stop, settings: sf, design: (FF.S.geom ? `belt ${FF.S.geom.W} mm` : ''), swing: FF.S.swing ? Object.assign({}, FF.S.swing) : null,
+        batches: job.done, workers: Math.max(1, Math.min(cores, cfg.workers)), rows: job.rows.map(r => ({ name: r.name, pill: r.pill || Object.assign({}, FF.S.pill), sum: summarize(r.trials) })), wall_s: (Date.now() - job.t0) / 1000 };
+      job.resume(); job = null; if (rep.rows.some(r => r.sum.n)) { hist.unshift(rep); saveHist(); } render(); return rep; }
+  }
+  const pc = (k, n) => n ? `${(100 * k / n).toFixed(k && k < n / 10 ? 1 : 0)}%` : '–';
+  const ub = x => `≤${(100 * x).toFixed(x < 0.1 ? 1 : 0)}%`;
+  function repText(rep) {
+    const L = [`FoamFeed reliability report — ${new Date(rep.at).toLocaleString()}${rep.stopped ? ' (stopped early)' : ''}`, `Spring: ${rep.swing ? `${rep.swing.F0} N at rest, ${rep.swing.F20} N at 20°, friction ${rep.swing.mu}` : '–'} · ${rep.design}`, ''];
+    for (const r of rep.rows) { const s = r.sum; L.push(`${r.name}: ${s.verdict}`, `  ${s.n} doses · singles ${s.singles} · doubles ${s.doubles} (${pc(s.doubles, s.n)}, 95% upper ${ub(s.doublesUB)}) · unnoticed ${s.undetected} · jams ${s.jams} (${pc(s.jams, s.n)}) · false rejects ${s.falseRejects} · time/pill ${s.ttpMean == null ? '–' : s.ttpMean.toFixed(1) + ' s'} (90%: ${s.ttp90 == null ? '–' : s.ttp90.toFixed(1) + ' s'})`); }
+    return L.join('\n');
+  }
+
+  /* ---------------------------------------------------------------- UI */
+  const st = document.createElement('style'); st.textContent = `
+  #rlBtn{background:#12303a;border-color:#2e8aa8;color:#b0ecff;font-weight:600}
+  #rl{position:fixed;left:0;top:0;bottom:0;width:480px;z-index:43;background:#141920;border-right:1px solid #2f3846;display:none;flex-direction:column;font-size:13.5px;color:#e2e8f0;box-shadow:6px 0 24px #0007}
+  body.relrep #rl{display:flex} body.nurse #rlBtn,body.nurse #rl{display:none!important}
+  #rl header{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid #2a303b;background:#10232b}
+  #rl header b{font-size:16px;flex:1} #rl .body{flex:1;overflow:auto;padding:8px 12px}
+  #rl button{font:inherit;padding:6px 10px;border-radius:7px;border:1px solid #3a4658;background:#222b37;color:#e2e8f0;cursor:pointer;min-height:34px}
+  #rl button.go{background:#16536b;border-color:#3aa7c7;color:#fff;font-weight:600} #rl button.bad{background:#5a1f24;border-color:#b5474f;color:#fff}
+  #rl button.sm{min-height:26px;padding:2px 7px;font-size:12.5px}
+  #rl select,#rl input{font:inherit;background:#0f1319;color:#e2e8f0;border:1px solid #3a4658;border-radius:6px;padding:4px 6px}
+  #rl .row{display:grid;grid-template-columns:120px 1fr;gap:6px;align-items:center;margin:5px 0}
+  #rl .muted{color:#9fb0c4;font-size:12px} #rl .card{border:1px solid #2a3340;border-radius:9px;background:#19212b;padding:8px;margin:6px 0}
+  #rl table{border-collapse:collapse;width:100%;font-size:12.5px} #rl td,#rl th{padding:3px 4px;border-bottom:1px solid #232c38;text-align:right;white-space:nowrap}
+  #rl td:first-child,#rl th:first-child{text-align:left;white-space:normal}
+  #rl .bar{height:8px;background:#2a2d33;border-radius:4px;overflow:hidden;margin:6px 0} #rl .bar i{display:block;height:100%;background:#3aa7c7}
+  #rl .PASS{color:#7fd6a4;font-weight:600} #rl .WARN{color:#ffd18a;font-weight:600} #rl .FAIL{color:#ff9aa2;font-weight:600}
+  @media (max-width:900px){ #rl{width:100%} }`; document.head.appendChild(st);
+  const rl = document.createElement('div'); rl.id = 'rl'; rl.setAttribute('role', 'dialog'); rl.setAttribute('aria-label', 'Reliability report');
+  rl.innerHTML = '<header><b>📋 Reliability report</b><button class="sm" id="rlClose" aria-label="close">✕</button></header><div class="body" id="rlBody"></div>';
+  document.body.appendChild(rl);
+  const btn = document.createElement('button'); btn.id = 'rlBtn'; btn.textContent = '📋 Reliability'; btn.title = 'run many doses of a pill on the current design and settings and get doubles / jams / time per pill in one report';
+  ($('bar') || document.body).appendChild(btn);
+  btn.onclick = () => { document.body.classList.add('relrep'); render(); };
+  $('rlClose').onclick = () => document.body.classList.remove('relrep');
+  // seconds one worker needs per 6-dose batch, learned from the last report on this computer (first guess 3 min)
+  const secPerBatch = () => { const h = hist.find(x => x.wall_s && x.batches); return h ? h.wall_s * (h.workers || 1) / h.batches : 180; };
+  const fmtT = s => s < 90 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`;
+  function table(rep) {
+    return `<table><tr><th>pill</th><th title="doses run">doses</th><th title="doses with 2+ pills out (95 % upper bound)">doubles</th><th title="doubles the machine did not notice — they reach the patient">unnoticed</th><th title="doses with no pill out">jams</th><th title="a single pill, but the machine rejected the lot anyway">false rej.</th><th title="mean seconds from call to pill (90th percentile)">s/pill</th></tr>
+      ${rep.rows.map(r => { const s = r.sum, v = s.verdict.split(' ')[0]; return `<tr><td>${esc(r.name)}<br><span class="${v}">${esc(s.verdict)}</span></td><td>${s.n}</td><td>${s.doubles} <span class="muted">${ub(s.doublesUB)}</span></td><td>${s.undetected}</td><td>${s.jams} <span class="muted">${pc(s.jams, s.n)}</span></td><td>${s.falseRejects}</td><td>${s.ttpMean == null ? '–' : s.ttpMean.toFixed(1)} <span class="muted">${s.ttp90 == null ? '' : s.ttp90.toFixed(1)}</span></td></tr>`; }).join('')}</table>`;
+  }
+  // all names shown here go through esc(); numbers are computed locally
+  function render() {
+    const body = $('rlBody'); if (!body || !document.body.classList.contains('relrep')) return;
+    const nT = Math.ceil(ui.doses / PER), nP = ui.target === 'all' ? TEST_PILLS.length : 1, secs = secPerBatch() * nT * nP / Math.max(1, ui.workers);
+    if (job) { const el = (Date.now() - job.t0) / 1000, eta = job.done ? el / job.done * (job.total - job.done) : null;
+      body.innerHTML = `<div class="card"><b>Running…</b> ${job.done} of ${job.total} batches (${PER} doses each) · ${fmtT(el)}${eta != null ? ` · about ${fmtT(eta)} left` : ''}
+        <div class="bar"><i style="width:${(100 * job.done / job.total).toFixed(0)}%"></i></div><button class="bad" id="rlStop">Stop (keep results so far)</button>
+        <p class="muted">The interactive sim is paused while this runs.</p></div>`;
+      $('rlStop').onclick = () => { job.stop = true; job.kill(); }; return; }
+    const opts = [['run', 'Running dispenser (its pill + settings)'], ['all', 'All 5 standard test pills']].concat(TEST_PILLS.map((t, i) => ['tp:' + i, t.name])).concat(catalog().slice(0, 300).map(m => ['cat:' + m.med, m.med]));
+    const last = hist[0];
+    body.innerHTML = `<p class="muted">Runs many doses on the <b>current design and settings</b> in the background and reports how often you get a single pill. Same trial as the Feed tuner, repeatable seeds.</p>
+      <div class="row"><label for="rlPill">Pill</label><select id="rlPill">${opts.map(([k, l]) => `<option value="${esc(k)}"${k === ui.target ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></div>
+      <div class="row"><label for="rlDoses">Doses per pill</label><select id="rlDoses">${[24, 48, 96, 192].map(n => `<option${n === ui.doses ? ' selected' : ''}>${n}</option>`).join('')}</select></div>
+      <div class="row"><label for="rlW" title="worker threads. More = faster but the computer is busier. This machine: ${cores + 2} threads">CPU threads</label><input type="number" id="rlW" min="1" max="${cores}" value="${ui.workers}" style="width:70px"></div>
+      <p class="muted">Estimate: about ${fmtT(secs)} with ${ui.workers} thread${ui.workers === 1 ? '' : 's'}. 48 doses with 0 doubles still only proves the double rate is under ~6 % (95 %); 192 doses gets that under ~2 %.</p>
+      <button class="go" id="rlGo">▶ Run report</button>
+      ${last ? `<h4 style="margin:14px 0 4px">Last report <span class="muted">${new Date(last.at).toLocaleString()}${last.stopped ? ' · stopped early' : ''} · ${fmtT(last.wall_s)}</span></h4><div class="card">${table(last)}
+        <p class="muted">Spring: ${last.swing ? `${last.swing.F0} N at rest → ${last.swing.F20} N at 20°, arm friction ${last.swing.mu}` : '–'}. Numbers in grey: 95 % upper bound / share / 90th-percentile time.</p>
+        <button class="sm" id="rlCopy">Copy as text</button> <button class="sm" id="rlJson">Download JSON</button></div>` : ''}
+      ${hist.length > 1 ? `<h4 style="margin:14px 0 4px">Earlier</h4>${hist.slice(1, 8).map((h, i) => `<div class="card"><span class="muted">${new Date(h.at).toLocaleString()} · spring ${h.swing ? `${h.swing.F0}/${h.swing.F20} N` : '–'}</span>${table(h)}</div>`).join('')}<button class="sm" id="rlClear">Clear history</button>` : ''}`;
+    $('rlPill').onchange = e => { ui.target = e.target.value; render(); };
+    $('rlDoses').onchange = e => { ui.doses = +e.target.value; render(); };
+    $('rlW').onchange = e => { ui.workers = Math.max(1, Math.min(cores, Math.round(+e.target.value || 1))); render(); };
+    $('rlGo').onclick = () => run().catch(err => FF.toast('Report failed: ' + err.message));
+    if ($('rlCopy')) $('rlCopy').onclick = () => { navigator.clipboard.writeText(repText(last)).then(() => FF.toast('Report copied'), () => FF.toast('Could not copy')); };
+    if ($('rlJson')) $('rlJson').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(last, null, 1)], { type: 'application/json' })); a.download = 'foamfeed_reliability.json'; a.click(); };
+    if ($('rlClear')) $('rlClear').onclick = () => { hist = hist.slice(0, 1); saveHist(); render(); };
+  }
+  window.FFReport = { run, history: () => hist.slice(), text: rep => repText(rep || hist[0]), TEST_PILLS };
+})();
+</script>
 <script id="ffTel">
 /* FoamFeed field data: anonymous jam / double-feed statistics from every user of the web app (opt-out).
    Sends to a Google Apps Script web app that appends rows to a Google Sheet (see the repo's telemetry/Code.gs).
