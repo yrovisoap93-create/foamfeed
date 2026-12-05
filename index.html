@@ -7309,7 +7309,9 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
       const dt = now - L.t;
       if (on && dt > 0 && dt < 0.25 && FF.paused !== true) {
         const dx = v[0] - L.v[0] - gz[0] * dt, dy = v[1] - L.v[1] - gz[1] * dt, dz = v[2] - L.v[2] - gz[2] * dt, dv = Math.hypot(dx, dy, dz);
-        if (dv > 0.12 && wall - L.hit > 40 && budget > 0) { budget--; L.hit = wall; const mt = B.type[i].spec.mat || 'pressed'; stats[mt] = (stats[mt] || 0) + 1; click(dv, B.type[i].spec, [B.px[i], B.py[i], B.pz[i]]); }
+        const sp0 = Math.hypot(L.v[0], L.v[1], L.v[2]), sp1 = Math.hypot(v[0], v[1], v[2]);
+        // a resting / slowly churning pill (contact jitter) is silent: it must have been moving at a decent speed
+        if (dv > 0.2 && Math.max(sp0, sp1) > 0.15 && wall - L.hit > 40 && budget > 0) { budget--; L.hit = wall; const mt = B.type[i].spec.mat || 'pressed'; stats[mt] = (stats[mt] || 0) + 1; click(dv, B.type[i].spec, [B.px[i], B.py[i], B.pz[i]]); }
       }
       L.v = v; L.t = now;
     }
