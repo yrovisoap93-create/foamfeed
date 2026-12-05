@@ -7315,6 +7315,104 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
   window.FFSound = { stats, spatial, echoes, get clips() { return bufs ? bufs.length : 0; }, get on() { return on; }, set on(x) { on = !!x; lab(); }, click };
 })();
 </script>
+<script id="ffFps">/* ============================================================ FoamFeed — first-person (FPS) camera
+   Desktop: left-click the 3D view (a click, not a drag) to enter; the mouse is captured (pointer lock) and turns the view,
+   W A S D move, Space / E up, Q down, Shift = fast, mouse wheel = walk speed. Left-click again (or Esc) to leave; the
+   normal orbit camera then carries on from where you are.
+   Touch (Roblox style): tap the view or the 🚶 button to enter; left-thumb joystick moves, drag anywhere else to look,
+   ▲ / ▼ buttons fly up / down. Tap 🚶 again to leave.
+   It drives the same camera as the orbit controls (cam.t / az / el / d): the eye stays put and the look target sits a fixed
+   distance in front of it, so nothing else in the app needs to know. Units are mm (world). Fly / no-clip: no collisions. */
+(() => {
+  'use strict';
+  const FF = window.__FF, cam = FF && FF.cam, cv = document.getElementById('gl'); if (!cam || !cv) return;
+  const touch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+  let on = false, speed = +(localStorage.getItem('ffFpsSpeed') || 250);   // mm/s
+  const keys = new Set(), joy = { x: 0, y: 0 }; let vert = 0, lastT = 0;
+  const eye = () => { const ce = Math.cos(cam.el); return [cam.t[0] + cam.d * ce * Math.sin(cam.az), cam.t[1] - cam.d * ce * Math.cos(cam.az), cam.t[2] + cam.d * Math.sin(cam.el)]; };
+  const fwd = () => { const ce = Math.cos(cam.el); return [-ce * Math.sin(cam.az), ce * Math.cos(cam.az), -Math.sin(cam.el)]; };
+  function setEye(E) { const f = fwd(); cam.t = [E[0] + f[0] * cam.d, E[1] + f[1] * cam.d, E[2] + f[2] * cam.d]; }
+  function look(dx, dy) { const E = eye(); cam.az -= dx * 0.0025; cam.el = Math.max(-1.5, Math.min(1.5, cam.el + dy * 0.0025)); setEye(E); }
+  // ---------- UI
+  const hud = document.createElement('div'); hud.id = 'fpsHud';
+  hud.style.cssText = 'position:fixed;left:50%;top:50%;width:6px;height:6px;margin:-3px;border-radius:50%;background:#fff;box-shadow:0 0 0 1px #000;pointer-events:none;display:none;z-index:50';
+  const tip = document.createElement('div');
+  tip.style.cssText = 'position:fixed;left:50%;bottom:14px;transform:translateX(-50%);background:rgba(0,0,0,.6);color:#fff;font:12px sans-serif;padding:5px 10px;border-radius:6px;pointer-events:none;display:none;z-index:50';
+  document.body.append(hud, tip);
+  let pad = null, stick = null, walkBtn = null;
+  if (touch) {
+    walkBtn = document.createElement('button'); walkBtn.textContent = '🚶'; walkBtn.title = 'walk mode';
+    walkBtn.style.cssText = 'position:fixed;right:14px;bottom:150px;width:52px;height:52px;border-radius:50%;font-size:24px;z-index:51;opacity:.85';
+    walkBtn.onclick = () => set(!on); document.body.append(walkBtn);
+    pad = document.createElement('div'); pad.style.cssText = 'position:fixed;left:24px;bottom:24px;width:130px;height:130px;border-radius:50%;background:rgba(255,255,255,.15);border:2px solid rgba(255,255,255,.4);display:none;z-index:51;touch-action:none';
+    stick = document.createElement('div'); stick.style.cssText = 'position:absolute;left:40px;top:40px;width:50px;height:50px;border-radius:50%;background:rgba(255,255,255,.55);pointer-events:none';
+    pad.append(stick); document.body.append(pad);
+    const ud = document.createElement('div'); ud.style.cssText = 'position:fixed;right:14px;bottom:24px;display:none;flex-direction:column;gap:10px;z-index:51';
+    for (const [t, v] of [['▲', 1], ['▼', -1]]) { const b = document.createElement('button'); b.textContent = t; b.style.cssText = 'width:52px;height:52px;border-radius:50%;font-size:20px;opacity:.85;touch-action:none';
+      b.addEventListener('pointerdown', e => { e.preventDefault(); vert = v; }); for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) b.addEventListener(ev, () => { vert = 0; }); ud.append(b); }
+    document.body.append(ud); pad._ud = ud;
+    let pid = null, c0 = null;
+    pad.addEventListener('pointerdown', e => { pid = e.pointerId; pad.setPointerCapture(pid); const r = pad.getBoundingClientRect(); c0 = [r.left + r.width / 2, r.top + r.height / 2]; mv(e); e.preventDefault(); });
+    const mv = e => { if (e.pointerId !== pid) return; let x = (e.clientX - c0[0]) / 55, y = (e.clientY - c0[1]) / 55; const m = Math.hypot(x, y); if (m > 1) { x /= m; y /= m; }
+      joy.x = x; joy.y = -y; stick.style.left = (40 + x * 40) + 'px'; stick.style.top = (40 + y * 40) + 'px'; };
+    pad.addEventListener('pointermove', mv);
+    const end = e => { if (e.pointerId !== pid) return; pid = null; joy.x = joy.y = 0; stick.style.left = stick.style.top = '40px'; };
+    pad.addEventListener('pointerup', end); pad.addEventListener('pointercancel', end);
+  }
+  const tipText = () => { tip.textContent = touch ? 'Walk mode — left stick moves, drag to look, ▲▼ up/down, 🚶 to exit'
+      : 'Walk mode — WASD move · mouse look · Space/E up · Q down · Shift fast · wheel speed (' + Math.round(speed) + ' mm/s) · click to exit'; };
+  function set(v) {
+    if (v === on) return; on = v;
+    if (on) { if (!touch && cv.requestPointerLock) { try { const p = cv.requestPointerLock(); if (p && p.catch) p.catch(() => {}); } catch (e) {} }
+      const E = eye(); cam.d = 150; setEye(E); }
+    else { keys.clear(); joy.x = joy.y = 0; vert = 0; if (document.pointerLockElement === cv) document.exitPointerLock(); }
+    { const r = cv.getBoundingClientRect(); hud.style.left = (r.left + r.width / 2) + 'px'; hud.style.top = (r.top + r.height / 2) + 'px'; }   // crosshair at the 3D view's centre
+    hud.style.display = on && !touch ? 'block' : 'none';
+    tip.style.display = on ? 'block' : 'none';
+    tipText();
+    if (pad) { pad.style.display = on ? 'block' : 'none'; pad._ud.style.display = on ? 'flex' : 'none'; }
+    if (walkBtn) walkBtn.style.background = on ? '#4a8' : '';
+  }
+  document.addEventListener('pointerlockchange', () => { if (document.pointerLockElement !== cv && on && !touch) set(false); });
+  // ---------- input. Capture phase on window, so while walking the orbit controls never see these events.
+  let down = null;
+  window.addEventListener('pointerdown', e => {
+    if (e.target !== cv) return;
+    if (on) { e.stopImmediatePropagation(); e.preventDefault(); if (touch) down = { id: e.pointerId, x: e.clientX, y: e.clientY }; else if (e.button === 0) set(false); return; }
+    if (e.button === 0) down = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now() };
+  }, true);
+  window.addEventListener('pointermove', e => {
+    if (!on) return;
+    if (!touch && document.pointerLockElement === cv) { look(e.movementX || 0, e.movementY || 0); e.stopImmediatePropagation(); return; }
+    if (touch && down && e.pointerId === down.id) { look((e.clientX - down.x) * 2.2, (e.clientY - down.y) * 2.2); down.x = e.clientX; down.y = e.clientY; e.stopImmediatePropagation(); e.preventDefault(); }
+  }, true);
+  const upH = e => {
+    if (on) { if (e.target === cv || (down && e.pointerId === down.id)) { e.stopImmediatePropagation(); down = null; } return; }
+    if (!down || e.pointerId !== down.id) return; const d = down; down = null;
+    if (e.target === cv && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 5 && performance.now() - d.t < 400) set(true);   // a click, not a drag
+  };
+  window.addEventListener('pointerup', upH, true); window.addEventListener('pointercancel', upH, true);
+  window.addEventListener('wheel', e => { if (!on || e.target !== cv) return; e.stopImmediatePropagation(); e.preventDefault();
+    speed = Math.max(20, Math.min(3000, speed * (e.deltaY > 0 ? 0.85 : 1 / 0.85))); localStorage.setItem('ffFpsSpeed', speed); tipText(); }, { capture: true, passive: false });
+  const MOVE = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'Space', 'ShiftLeft', 'ShiftRight']);
+  window.addEventListener('keydown', e => { if (!on || !MOVE.has(e.code)) return; const tg = e.target; if (tg && /INPUT|TEXTAREA|SELECT/.test(tg.tagName)) return;
+    keys.add(e.code); e.preventDefault(); e.stopImmediatePropagation(); }, true);
+  window.addEventListener('keyup', e => { keys.delete(e.code); }, true);
+  window.addEventListener('blur', () => keys.clear());
+  // ---------- movement
+  function frame(t) {
+    requestAnimationFrame(frame); const dt = Math.min(0.05, lastT ? (t - lastT) / 1000 : 0); lastT = t; if (!on || !dt) return;
+    let f = (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0) + joy.y, s = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0) + joy.x;
+    const u = (keys.has('Space') || keys.has('KeyE') ? 1 : 0) - (keys.has('KeyQ') ? 1 : 0) + vert;
+    if (!f && !s && !u) return;
+    const v = speed * (keys.has('ShiftLeft') || keys.has('ShiftRight') ? 3 : 1) * dt, sa = Math.sin(cam.az), ca = Math.cos(cam.az);
+    const dx = (-sa * f + ca * s) * v, dy = (ca * f + sa * s) * v, dz = u * v;   // walk on the horizontal plane, look direction only steers
+    cam.t[0] += dx; cam.t[1] += dy; cam.t[2] += dz;
+  }
+  requestAnimationFrame(frame);
+  window.FFFps = { get on() { return on; }, set, eye };
+})();
+</script>
 <script id="ffTel">
 /* FoamFeed field data: anonymous jam / double-feed statistics from every user of the web app (opt-out).
    Sends to a Google Apps Script web app that appends rows to a Google Sheet (see the repo's telemetry/Code.gs).
