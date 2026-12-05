@@ -2521,7 +2521,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     sim.nSpheres = ns;
     let dustOn = false, tackOn = false; for (let i = 0; i < n; i++) if (B.alive[i]) { if (B.type[i].spec.fri > 0) dustOn = true; if (B.type[i].spec.tack > 0) tackOn = true; }
     sim.stats.meanEps = 0; sim.stats.contacts = 0; sim.stats.maxEps = 0; sim.stats.powerAcc = 0;
-    if (ns > 1) {
+    if (ns > 1 && !sim.noPP) {   // sim.noPP: pills pass through each other (manifold max-flow test: single-pill routes only)
       // broad phase on whole pills (sweep-and-prune on bounding spheres), then sphere pairs only between pills that
       // can touch; each pill's spheres are contiguous in _s*, so pair (k in i, m in j) keeps k < m and i < j
       let nb = 0; const pad = tackOn ? ADH_RANGE : 0;   // tack capture gap widens the broad phase
@@ -4674,7 +4674,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     if (k === BANK.cur) { if (bankBusy()) return false; softApply(sf); applyParams(); syncUI(); syncCtrlUI(); } else u.soft = sf;
     return true;
   }
-  window.__FF = { userDefault: () => userDefault(true), benchSpec: p => benchSpec(p), specEncode: o => specEncode(o), applyProfile: (k, p) => applyProfile(k, p), softGet: () => JSON.parse(JSON.stringify(softGet())), get unitProf() { return BANK.units.map(u => u.prof || null); }, applySetup: o => applySetup(o), checkSetup: o => checkSetup(o), snapshot: () => { S.bank = bankSave(); return JSON.parse(JSON.stringify(setupObj())); }, bankSave: () => JSON.parse(JSON.stringify(bankSave())), bankCall: (k, n) => bankCall(k, n), bankBusy: () => bankBusy(), activate: k => activate(k), pillsLeft: k => pillsLeft(k), pillLabel: p => pillLabel(p), mergePill: (a, b) => mergePill(a, b), usePill: p => { const q = mergePill(S.pill, p); for (const k of Object.keys(S.pill)) delete S.pill[k]; Object.assign(S.pill, q); syncUI(); later(rebuildPills, 50); }, toast: m => toast(m), fitAll: () => fitAll(), get paused() { return !!S.paused; }, get BANKq() { return BANK.q; }, clearQueue: () => { BANK.q = []; },
+  window.__FF = { bankToW: (k, p, u) => bankToW(k, p, u), bankToL: (k, p, u) => bankToL(k, p, u), userDefault: () => userDefault(true), benchSpec: p => benchSpec(p), specEncode: o => specEncode(o), applyProfile: (k, p) => applyProfile(k, p), softGet: () => JSON.parse(JSON.stringify(softGet())), get unitProf() { return BANK.units.map(u => u.prof || null); }, applySetup: o => applySetup(o), checkSetup: o => checkSetup(o), snapshot: () => { S.bank = bankSave(); return JSON.parse(JSON.stringify(setupObj())); }, bankSave: () => JSON.parse(JSON.stringify(bankSave())), bankCall: (k, n) => bankCall(k, n), bankBusy: () => bankBusy(), activate: k => activate(k), pillsLeft: k => pillsLeft(k), pillLabel: p => pillLabel(p), mergePill: (a, b) => mergePill(a, b), usePill: p => { const q = mergePill(S.pill, p); for (const k of Object.keys(S.pill)) delete S.pill[k]; Object.assign(S.pill, q); syncUI(); later(rebuildPills, 50); }, toast: m => toast(m), fitAll: () => fitAll(), get paused() { return !!S.paused; }, get BANKq() { return BANK.q; }, clearQueue: () => { BANK.q = []; },
     get sim() { return sim; }, ctS: () => ctS(), applyCtrl: () => applyCtrl(), syncCtrlUI: () => syncCtrlUI(), feedReq: n => feedReq(n), S, cam, setPreset, frame, step: n => sim.step(n), render, BANK, setBankN, beltMesh, get idleBelt() { return idleBelt; }, get dustGL() { return dustGL; } };
 
   newSim(); syncUI(); applyFoam(); applyParams(); applyTex();
@@ -7045,6 +7045,135 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
     if ($('rlClear')) $('rlClear').onclick = () => { hist = hist.slice(0, 1); saveHist(); render(); };
   }
   window.FFReport = { run, history: () => hist.slice(), text: rep => repText(rep || hist[0]), TEST_PILLS };
+})();
+</script>
+<script id="ffFlow">/* ============================================================ FoamFeed — Manifold max flow test
+   A constant stream of single pills is dropped from every cartridge slot of the bank (all rows x columns, not just the
+   dispensers in use) into the collector manifold. Pills pass through each other (no pill-pill contact: this tests each
+   pill's own route through the manifold, not how pills interact). Every pill is tracked to the outlet:
+   - through:  left the manifold's outline in its lowest quarter (the outlet)
+   - hung:     sat still (< 5 mm/s) for 1.5 s, or was still inside after 12 s -> its spot is logged and it is removed
+   - escaped:  left the manifold's outline higher up (through a gap / over an edge)
+   Hang-up and escape spots are grouped into 10 mm cells and listed with the slot they came from; "Look" points the camera
+   at a spot. Runs in the live view (the running dispenser's belts stop while it runs). */
+(() => {
+  'use strict';
+  const FF = window.__FF, E = window.FF; if (!FF || !E) return;
+  const $ = id => document.getElementById(id);
+  const esc = x => String(x ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const DROP = [22.5, 25, -9];   // cartridge-local drop point (mm): under the belt exit, below the cartridge's bottom face
+  const SLOW = 5e-3, HANG_S = 1.5, MAX_S = 12;
+  const ui = { rate: 4, rows: 4 };
+  let T = null;   // running test
+
+  const slots = () => { const B = FF.BANK; return Array.from({ length: B.cols * ui.rows }, (_, k) => k); };
+  function spawn(sim, k) {
+    const B = sim.bodies, cur = FF.BANK.cur, R = Math.random;
+    const lw = [DROP[0] + (R() - 0.5) * 6, DROP[1] + (R() - 0.5) * 6, DROP[2]], w = FF.bankToW(k, lw), p = FF.bankToL(cur, w);   // slot k -> world -> running dispenser
+    let i = -1; if (B.n < B.cap) i = B.n++; else { for (let j = 0; j < B.n; j++) if (!B.alive[j]) { i = j; break; } }
+    if (i < 0) return false;
+    B.alive[i] = 1; B.type[i] = sim.pillType; B.id[i] = B.seq++; B.px[i] = p[0] * 1e-3; B.py[i] = p[1] * 1e-3; B.pz[i] = p[2] * 1e-3;
+    const a = R() * 2 - 1, b = R() * 2 - 1, c = R() * 2 - 1, d = R() * 2 - 1, n = Math.hypot(a, b, c, d) || 1;
+    B.q[i * 4] = a / n; B.q[i * 4 + 1] = b / n; B.q[i * 4 + 2] = c / n; B.q[i * 4 + 3] = d / n;
+    B.vx[i] = B.vy[i] = B.wx[i] = B.wy[i] = B.wz[i] = 0; B.vz[i] = -0.3; B.exitT[i] = sim.t; B.hue[i] = (k % 8) / 8;
+    if (B.hole) B.hole[i] = 1; if (B.crossed) B.crossed[i] = 1;
+    T.live.set(B.id[i], { i, k, t0: sim.t, slowT: 0, last: null, minV: 9 });
+    return true;
+  }
+  const world = (sim, i) => FF.bankToW(FF.BANK.cur, [sim.bodies.px[i] * 1e3, sim.bodies.py[i] * 1e3, sim.bodies.pz[i] * 1e3]);
+  function spot(list, w, k) { const key = w.map(x => Math.round(x / 10)).join(','); let s = list.get(key); if (!s) list.set(key, s = { at: w.map(x => Math.round(x)), n: 0, slots: new Set() }); s.n++; s.slots.add(k); }
+  function tick() {
+    const sim = FF.sim; if (!T || !sim) return;
+    if (sim !== T.sim) { stop('the simulation was rebuilt'); return; }
+    sim.P.rpm = 0;   // belts stopped; the test owns the pill stream
+    const B = sim.bodies, now = sim.t, dt = now - T.tLast; T.tLast = now;
+    // stream: rate pills per simulated second, cycling through every slot
+    T.acc += dt * ui.rate; const S = slots();
+    while (T.acc >= 1 && T.live.size < 300) { T.acc -= 1; if (spawn(sim, S[T.next % S.length])) { T.next++; T.spawned++; } }
+    // the manifold's box (running dispenser's coords): leaving it in its lowest quarter = out of the outlet (through);
+    // leaving it higher up = a pill got out through a gap or over an edge (escaped). Hitting the kill floor = through.
+    const G = sim.xp.reduce((a, p) => a ? { mn: a.mn.map((v, j) => Math.min(v, p.grid.mn[j])), mx: a.mx.map((v, j) => Math.max(v, p.grid.mx[j])) } : { mn: p.grid.mn.slice(), mx: p.grid.mx.slice() }, null);
+    const zOut = G.mn[2] + 0.25 * (G.mx[2] - G.mn[2]), mg = 2e-3;
+    const outside = (x, y, z) => x < G.mn[0] - mg || x > G.mx[0] + mg || y < G.mn[1] - mg || y > G.mx[1] + mg || z < G.mn[2] - mg;
+    const finish = (id, p, x, y, z) => { T.live.delete(id);
+      if (z < zOut) { T.through++; T.travel.push(now - p.t0); T.perSlot[p.k] = (T.perSlot[p.k] || 0) + 1; }
+      else { T.escaped++; spot(T.escSpots, FF.bankToW(FF.BANK.cur, [x * 1e3, y * 1e3, z * 1e3]), p.k); } };
+    for (const [id, p] of T.live) {
+      const i = p.i;
+      if (B.id[i] !== id || !B.alive[i]) { const L = p.last || [0, 0, 0]; finish(id, p, L[0], L[1], L[2]); continue; }   // removed by the engine (kill floor / box)
+      const x = B.px[i], y = B.py[i], z = B.pz[i]; p.last = [x, y, z];
+      if (now - p.t0 > 0.2 && outside(x, y, z)) { B.alive[i] = 0; finish(id, p, x, y, z); continue; }
+      const v = Math.hypot(B.vx[i], B.vy[i], B.vz[i]);
+      p.slowT = v < SLOW && now - p.t0 > 0.3 ? p.slowT + dt : 0;
+      if (p.slowT > HANG_S || now - p.t0 > MAX_S) { const w = world(sim, i); spot(T.hangSpots, w, p.k); T.hung++; B.alive[i] = 0; T.live.delete(id); }
+    }
+    T.simT = now - T.t0; if (Date.now() - (T.rAt || 0) > 1000) { T.rAt = Date.now(); render(); }
+  }
+  let iv = null;
+  function start() {
+    const sim = FF.sim; if (!sim || T) return;
+    if (!sim.xp || !sim.xp.length) { FF.toast('No manifold / imported part in this design'); return; }
+    T = { sim, t0: sim.t, tLast: sim.t, acc: 0, next: 0, spawned: 0, through: 0, hung: 0, escaped: 0, live: new Map(), travel: [], perSlot: {}, hangSpots: new Map(), escSpots: new Map(), noPP0: sim.noPP, rpm0: sim.P.rpm, wall0: Date.now() };
+    sim.noPP = true; if (FF.paused && $('btnPause')) $('btnPause').click();
+    iv = setInterval(tick, 50); render();
+  }
+  function stop(why) {
+    if (!T) return; clearInterval(iv); iv = null;
+    const sim = T.sim; sim.noPP = T.noPP0;
+    for (const [, p] of T.live) if (sim.bodies.alive[p.i]) sim.bodies.alive[p.i] = 0;   // clear the test pills out of the manifold
+    T.done = { why: why || 'stopped' }; last = T; T = null; render();
+  }
+  let last = null;
+  const pc = (a, b) => b ? `${(100 * a / b).toFixed(1)}%` : '–';
+  function look(at) { Object.assign(FF.cam, { t: FF.bankToL(FF.BANK.cur, at), d: 160 }); }
+  // spot lists and slot names are built from numbers computed here; text goes through esc()
+  function spotTable(m, id) {
+    const rows = [...m.values()].sort((a, b) => b.n - a.n).slice(0, 12); if (!rows.length) return '<p class="muted">none</p>';
+    const cols = FF.BANK.cols, nm = k => `row ${Math.floor(k / cols) + 1} · slot ${k % cols + 1}`;
+    return `<table><tr><th>where (x, y, z mm)</th><th>pills</th><th>from</th><th></th></tr>${rows.map((s, j) => `<tr><td>${s.at.join(', ')}</td><td>${s.n}</td><td>${esc([...s.slots].slice(0, 3).map(nm).join('; '))}${s.slots.size > 3 ? ` +${s.slots.size - 3}` : ''}</td><td><button class="sm" data-look="${id}:${j}">Look</button></td></tr>`).join('')}</table>`;
+  }
+  function render() {
+    const body = $('mfBody'); if (!body || !document.body.classList.contains('mftest')) return;
+    const X = T || last, run = !!T;
+    const tr = X ? X.travel.slice().sort((a, b) => a - b) : [], med = tr.length ? tr[Math.floor(tr.length / 2)] : null, p95 = tr.length ? tr[Math.min(tr.length - 1, Math.floor(0.95 * tr.length))] : null;
+    const missing = X ? slots().filter(k => !(X.perSlot[k] > 0)) : [];
+    body.innerHTML = `<p class="muted">Drops a steady stream of single pills from <b>every slot</b> (${FF.BANK.cols} × ${ui.rows}) into the manifold. Pills pass through each other — only each pill's own route is tested. Pill = the running dispenser's pill.</p>
+      <div class="row"><label for="mfRate">Pills per second</label><input type="range" id="mfRate" min="1" max="20" step="1" value="${ui.rate}"><span>${ui.rate}</span></div>
+      <div class="row"><label for="mfRows">Rows of slots</label><input type="number" id="mfRows" min="1" max="8" value="${ui.rows}" style="width:60px"></div>
+      ${run ? '<button class="bad" id="mfStop">■ Stop test</button>' : '<button class="go" id="mfGo">▶ Start max flow test</button>'}
+      ${X ? `<div class="card"><b>${run ? 'Running' : 'Result'}</b> · ${X.simT ? X.simT.toFixed(0) : 0} s simulated
+        <table><tr><td>dropped</td><td>${X.spawned}</td></tr><tr><td>through the outlet</td><td>${X.through} (${pc(X.through, X.through + X.hung + X.escaped)})</td></tr>
+        <tr><td>hung up</td><td class="${X.hung ? 'warn' : 'ok'}">${X.hung}</td></tr><tr><td>escaped (left the manifold)</td><td class="${X.escaped ? 'warn' : 'ok'}">${X.escaped}</td></tr>
+        <tr><td>in flight</td><td>${X.live.size}</td></tr><tr><td>time to outlet (median / 95 %)</td><td>${med == null ? '–' : med.toFixed(2)} / ${p95 == null ? '–' : p95.toFixed(2)} s</td></tr>
+        <tr><td>slots with no pill through yet</td><td>${missing.length ? esc(missing.slice(0, 8).map(k => `${Math.floor(k / FF.BANK.cols) + 1}-${k % FF.BANK.cols + 1}`).join(', ')) + (missing.length > 8 ? '…' : '') : 'none'}</td></tr></table></div>
+        <h4>Hang-up spots</h4>${spotTable(X.hangSpots, 'h')}<h4>Escape spots</h4>${spotTable(X.escSpots, 'e')}` : ''}`;
+    $('mfRate').oninput = e => { ui.rate = +e.target.value; e.target.nextElementSibling.textContent = ui.rate; };
+    $('mfRows').onchange = e => { ui.rows = Math.max(1, Math.min(8, Math.round(+e.target.value || 4))); render(); };
+    if ($('mfGo')) $('mfGo').onclick = start; if ($('mfStop')) $('mfStop').onclick = () => stop();
+    for (const b of body.querySelectorAll('[data-look]')) b.onclick = () => { const [id, j] = b.dataset.look.split(':'), m = id === 'h' ? X.hangSpots : X.escSpots; const s = [...m.values()].sort((a, c) => c.n - a.n)[+j]; if (s) look(s.at); };
+  }
+  const st = document.createElement('style'); st.textContent = `
+  #mfBtn{background:#2a1a3a;border-color:#8a5ab8;color:#e6ccff;font-weight:600}
+  #mf{position:fixed;left:0;top:0;bottom:0;width:440px;z-index:43;background:#141920;border-right:1px solid #2f3846;display:none;flex-direction:column;font-size:13.5px;color:#e2e8f0;box-shadow:6px 0 24px #0007}
+  body.mftest #mf{display:flex} body.nurse #mfBtn,body.nurse #mf{display:none!important}
+  #mf header{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid #2a303b;background:#1e1428} #mf header b{font-size:16px;flex:1}
+  #mf .body{flex:1;overflow:auto;padding:8px 12px} #mf h4{margin:12px 0 4px;color:#e6ccff}
+  #mf button{font:inherit;padding:6px 10px;border-radius:7px;border:1px solid #3a4658;background:#222b37;color:#e2e8f0;cursor:pointer;min-height:34px}
+  #mf button.go{background:#4a2a6b;border-color:#8a5ab8;color:#fff;font-weight:600} #mf button.bad{background:#5a1f24;border-color:#b5474f;color:#fff} #mf button.sm{min-height:24px;padding:1px 7px;font-size:12px}
+  #mf input{font:inherit;background:#0f1319;color:#e2e8f0;border:1px solid #3a4658;border-radius:6px;padding:3px 6px}
+  #mf .row{display:grid;grid-template-columns:130px 1fr 30px;gap:6px;align-items:center;margin:6px 0} #mf .muted{color:#9fb0c4;font-size:12px}
+  #mf .card{border:1px solid #2a3340;border-radius:9px;background:#19212b;padding:8px;margin:8px 0}
+  #mf table{border-collapse:collapse;width:100%;font-size:12.5px} #mf td,#mf th{padding:3px 4px;border-bottom:1px solid #232c38;text-align:left}
+  #mf .warn{color:#ffd18a;font-weight:600} #mf .ok{color:#7fd6a4}
+  @media (max-width:900px){ #mf{width:100%} }`; document.head.appendChild(st);
+  const box = document.createElement('div'); box.id = 'mf'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', 'Manifold max flow test');
+  box.innerHTML = '<header><b>🌊 Manifold max flow test</b><button class="sm" id="mfClose" aria-label="close">✕</button></header><div class="body" id="mfBody"></div>';
+  document.body.appendChild(box);
+  const btn = document.createElement('button'); btn.id = 'mfBtn'; btn.textContent = '🌊 Manifold flow'; btn.title = 'stream single pills from every cartridge slot through the collector manifold and find where they hang up';
+  ($('bar') || document.body).appendChild(btn);
+  btn.onclick = () => { document.body.classList.add('mftest'); render(); };
+  $('mfClose').onclick = () => document.body.classList.remove('mftest');
+  window.FFFlow = { start, stop: () => stop(), state: () => T || last, ui };
 })();
 </script>
 <script id="ffTel">
