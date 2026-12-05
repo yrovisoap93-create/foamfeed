@@ -7252,6 +7252,21 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
     for (const p of sim.xp) { const G = p.grid, TR = p.ref && p.ref.tris; if (!G || !TR || pos[0] < G.mn[0] || pos[0] > G.mx[0] || pos[1] < G.mn[1] || pos[1] > G.mx[1] || pos[2] < G.mn[2] || pos[2] > G.mx[2]) continue;
       for (const dv of DIRS) { const d = rayDist(TR, pos, dv); if (d < 0.4) out.push(d); } }
     const r = out.length ? out : null; if (echoCache.size > 20000) echoCache.clear(); echoCache.set(key, r); return r; }
+  // camera-relative position of a pill (sim metres of the running dispenser -> world mm -> listener frame, metres)
+  function spatial(A, pos) {
+    const p = A.createPanner(); p.panningModel = 'HRTF'; p.distanceModel = 'inverse'; p.refDistance = 0.4; p.rolloffFactor = 0.5;
+    try { const cam = FF.cam; if (!pos || !cam) return p;
+      const w = FF.bankToW(FF.BANK.cur, [pos[0] * 1e3, pos[1] * 1e3, pos[2] * 1e3]);
+      const ce = Math.cos(cam.el), eye = [cam.t[0] + cam.d * ce * Math.sin(cam.az), cam.t[1] - cam.d * ce * Math.cos(cam.az), cam.t[2] + cam.d * Math.sin(cam.el)];
+      const f = [-ce * Math.sin(cam.az), ce * Math.cos(cam.az), -Math.sin(cam.el)], r = [Math.cos(cam.az), Math.sin(cam.az), 0];
+      const u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
+      const d = [(w[0] - eye[0]) / 1e3, (w[1] - eye[1]) / 1e3, (w[2] - eye[2]) / 1e3], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      const X = dot(d, r), Y = dot(d, u), Z = -dot(d, f);   // Web Audio listener: +x right, +y up, looking down -z
+      if (p.positionX) { p.positionX.value = X; p.positionY.value = Y; p.positionZ.value = Z; } else p.setPosition(X, Y, Z);
+    } catch (e) {}
+    return p; }
+  // the shared reverb is mono; each hit's reverb send goes through its own panner so the ring comes from the hit's side too
+  function revIn(A, pan) { const c = A.createConvolver(); c.normalize = false; c.buffer = rev.buffer; c.connect(pan); return c; }
   function click(v, sp, pos) {
     const A = audio(); if (!A || A.state !== 'running') return; loadClips(A); if (!bufs.length) return;
     const t = A.currentTime, mat = sp.mat || 'pressed', size = Math.max(sp.L || 0, sp.W || 0) || 8;   // mm
@@ -7261,11 +7276,13 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
     const src = A.createBufferSource(); src.buffer = bufs[Math.floor(Math.random() * bufs.length)]; src.playbackRate.value = rate;
     const g = A.createGain(); g.gain.value = amp * (mat === 'gelcap' ? 0.75 : 1);
     if (mat === 'softgel') { const lp = A.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1400; lp.Q.value = 0.5; src.connect(lp); lp.connect(g); } else src.connect(g);
-    g.connect(master);
+    // directional: each hit is placed where the pill is, relative to the camera (HRTF panner; the listener sits at the
+    // camera looking at the orbit target). The wall echoes and reverb come from the same spot.
+    const bus = A.createGain(), pan = spatial(A, pos); g.connect(bus); bus.connect(pan); pan.connect(master);
     const E = echoes(pos);   // inside the manifold: echoes from its walls + the shell's reverberation
-    if (E) { for (const d of E) { const dl = A.createDelay(0.01); dl.delayTime.value = Math.min(0.0099, 2 * d / 343); const eg = A.createGain(); eg.gain.value = 0.7 * 0.05 / (0.05 + 2 * d); g.connect(dl); dl.connect(eg); eg.connect(master); }
-      if (rev) g.connect(rev); }
-    else if (rev) { const tg = A.createGain(); tg.gain.value = 0.5; g.connect(tg); tg.connect(rev); }
+    if (E) { for (const d of E) { const dl = A.createDelay(0.01); dl.delayTime.value = Math.min(0.0099, 2 * d / 343); const eg = A.createGain(); eg.gain.value = 0.7 * 0.05 / (0.05 + 2 * d); g.connect(dl); dl.connect(eg); eg.connect(bus); }
+      if (rev) bus.connect(revIn(A, pan)); }
+    else if (rev) { const tg = A.createGain(); tg.gain.value = 0.5; bus.connect(tg); tg.connect(revIn(A, pan)); }
     src.start(t);
   }
   function frame() {
@@ -7295,7 +7312,7 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
   const unlock = () => { if (!on) return; const A = audio(); if (A && A.state !== 'running') A.resume(); };
   window.addEventListener('pointerdown', unlock, { capture: true }); window.addEventListener('keydown', unlock, { capture: true });
   requestAnimationFrame(frame);
-  window.FFSound = { stats, echoes, get clips() { return bufs ? bufs.length : 0; }, get on() { return on; }, set on(x) { on = !!x; lab(); }, click };
+  window.FFSound = { stats, spatial, echoes, get clips() { return bufs ? bufs.length : 0; }, get on() { return on; }, set on(x) { on = !!x; lab(); }, click };
 })();
 </script>
 <script id="ffTel">
