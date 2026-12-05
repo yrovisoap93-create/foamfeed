@@ -2954,8 +2954,9 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   out vec3 vW; out vec3 vN; out vec3 vC; out vec3 vL;
   void main(){ vec4 w=uM*vec4(aPos,1.0); vW=w.xyz; vN=mat3(uM)*aNrm; vC=(uUseCol==1)?aCol:uCol; vL=aPos; gl_Position=uVP*w; gl_PointSize=3.0; }`;
   const FS = `#version 300 es
-  precision highp float; in vec3 vW; in vec3 vN; in vec3 vC; in vec3 vL; uniform float uAlpha; uniform int uFlat; uniform vec3 uCam; uniform vec4 uClip; uniform int uClipOn; uniform int uPat; out vec4 o;
-  void main(){ if(uClipOn==1 && dot(vW,uClip.xyz)>uClip.w) discard;
+  precision highp float; in vec3 vW; in vec3 vN; in vec3 vC; in vec3 vL; uniform float uAlpha; uniform int uFlat; uniform vec3 uCam; uniform vec4 uClip; uniform int uClipOn; uniform int uPat; uniform int uUnlit; out vec4 o;
+  void main(){ if(uUnlit==1){ o=vec4(vC,uAlpha); return; }
+    if(uClipOn==1 && dot(vW,uClip.xyz)>uClip.w) discard;
     vec3 base=vC;
     if(uPat==1){ // beach-ball: the pill's 8 octants (its own axes) alternate light / dark, so any rotation is obvious
       vec3 e=max(fwidth(vL),vec3(1e-4)); vec3 sg=clamp(vL/e,-1.0,1.0); float s=sg.x*sg.y*sg.z;
@@ -2970,7 +2971,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   const prog = gl.createProgram(); gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(prog);
   if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
   gl.useProgram(prog);
-  const U = {}; ['uVP', 'uM', 'uCol', 'uUseCol', 'uAlpha', 'uFlat', 'uCam', 'uClip', 'uClipOn', 'uPat'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
+  const U = {}; ['uVP', 'uM', 'uCol', 'uUseCol', 'uAlpha', 'uFlat', 'uCam', 'uClip', 'uClipOn', 'uPat', 'uUnlit'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
   const A = { pos: gl.getAttribLocation(prog, 'aPos'), nrm: gl.getAttribLocation(prog, 'aNrm'), col: gl.getAttribLocation(prog, 'aCol') };
   // phones drop the GPU context in background tabs: allow restore, then reload (the last setup comes back from the browser copy)
   cv.addEventListener('webglcontextlost', e => { e.preventDefault(); }, false);
@@ -3254,6 +3255,8 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     if (cv.width !== (w * dpr | 0) || cv.height !== (h * dpr | 0)) { cv.width = w * dpr | 0; cv.height = h * dpr | 0; }
     gl.viewport(0, 0, cv.width, cv.height); gl.clearColor(0.075, 0.085, 0.1, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     const eye = camPos(), VPw = m4.mul(m4.persp(0.7, w / h, 5, 8000), m4.look(eye, cam.t, [0, 0, 1]));
+    // surroundings (env.js: kitchen + sky), drawn in world coordinates before the machine
+    if (window.FFEnv && FFEnv.on) { gl.uniformMatrix4fv(U.uVP, false, VPw); gl.uniform3fv(U.uCam, eye); gl.uniform1i(U.uClipOn, 0); gl.uniform1i(U.uPat, 0); try { FFEnv.draw(eye); } catch (e) { console.error(e); } gl.uniform1i(U.uUnlit, 0); gl.disable(gl.CULL_FACE); gl.depthMask(true); gl.disable(gl.BLEND); }
     // dispenser bank: the active dispenser is simulated in its own CAD coordinates; it is drawn at its slot in the bank
     const bo = bankOff(BANK.cur), Tb = bankMat(BANK.cur); const VP = m4.mul(VPw, Tb);
     gl.uniformMatrix4fv(U.uVP, false, VP); gl.uniform3fv(U.uCam, bankToL(BANK.cur, eye)); gl.uniform4f(U.uClip, 1, 0, 0, S.sectionX); gl.uniform1i(U.uClipOn, S.sectionOn ? 1 : 0);
@@ -4676,6 +4679,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     if (k === BANK.cur) { if (bankBusy()) return false; softApply(sf); applyParams(); syncUI(); syncCtrlUI(); } else u.soft = sf;
     return true;
   }
+  window.__FFgl = { gl, draw, mkMesh, freeMesh, U, m4 };
   window.__FF = { pillTypeOf: sp => FFx.makePillType(FFx.normSpec(sp)), bankToW: (k, p, u) => bankToW(k, p, u), bankToL: (k, p, u) => bankToL(k, p, u), userDefault: () => userDefault(true), benchSpec: p => benchSpec(p), specEncode: o => specEncode(o), applyProfile: (k, p) => applyProfile(k, p), softGet: () => JSON.parse(JSON.stringify(softGet())), get unitProf() { return BANK.units.map(u => u.prof || null); }, applySetup: o => applySetup(o), checkSetup: o => checkSetup(o), snapshot: () => { S.bank = bankSave(); return JSON.parse(JSON.stringify(setupObj())); }, bankSave: () => JSON.parse(JSON.stringify(bankSave())), bankCall: (k, n) => bankCall(k, n), bankBusy: () => bankBusy(), activate: k => activate(k), pillsLeft: k => pillsLeft(k), pillLabel: p => pillLabel(p), mergePill: (a, b) => mergePill(a, b), usePill: p => { const q = mergePill(S.pill, p); for (const k of Object.keys(S.pill)) delete S.pill[k]; Object.assign(S.pill, q); syncUI(); later(rebuildPills, 50); }, toast: m => toast(m), fitAll: () => fitAll(), get paused() { return !!S.paused; }, get BANKq() { return BANK.q; }, clearQueue: () => { BANK.q = []; },
     get sim() { return sim; }, ctS: () => ctS(), applyCtrl: () => applyCtrl(), syncCtrlUI: () => syncCtrlUI(), feedReq: n => feedReq(n), S, cam, setPreset, frame, step: n => sim.step(n), render, BANK, setBankN, beltMesh, get idleBelt() { return idleBelt; }, get dustGL() { return dustGL; } };
 
@@ -7411,6 +7415,174 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
   }
   requestAnimationFrame(frame);
   window.FFFps = { get on() { return on; }, set, eye };
+})();
+</script>
+<script id="ffEnv">/* ============================================================ FoamFeed — surroundings: a kitchen + sky
+   The machine sits on a kitchen countertop (standard US dimensions: counter top 914 mm / 36" off the floor, 640 mm deep,
+   40 mm slab; toe kick 100 mm; upper cabinets 460 mm above the counter, 330 mm deep, 760 mm tall; ceiling 2440 mm / 8 ft).
+   Everything is placed from the machine's own size: the counter top is at the bottom of the machine (manifold + bank),
+   the back wall just behind it, a window centred on it. Outside: lawn, trees, sky (unlit gradient dome).
+   Room walls / floor / ceiling face inward and are back-face culled, so when you zoom out past a wall you see through
+   it from outside. Units: world mm, z up, the user stands on the -y side. 🏠 button toggles it (remembered). */
+(() => {
+  'use strict';
+  const G = window.__FFgl, FF = window.__FF; if (!G || !FF) return;
+  const { gl, draw, mkMesh, freeMesh, U } = G;
+  let on = localStorage.getItem('ffEnv1') !== '0', key = '', M = null, lastChk = 0;
+  const I = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  // seeded random, so the room looks the same every load
+  let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const jit = (c, a = 0.04) => { const k = 1 + (rnd() * 2 - 1) * a; return [c[0] * k, c[1] * k, c[2] * k]; };
+  function builder() {
+    const P = [], N = [], Cc = [], X = []; let n = 0;
+    const tri4 = (a, b, c, d, nr, col) => { for (const p of [a, b, c, d]) { P.push(p[0], p[1], p[2]); N.push(nr[0], nr[1], nr[2]); Cc.push(col[0], col[1], col[2]); } X.push(n, n + 1, n + 2, n, n + 2, n + 3); n += 4; };
+    const cross = (u, v) => [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    const nz = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+    const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+    // quad: corner o, edges u, v; it faces along u x v (counter-clockwise seen from that side)
+    const quad = (o, u, v, col) => tri4(o, add(o, u), add(add(o, u), v), add(o, v), nz(cross(u, v)), col);
+    const box = (x0, x1, y0, y1, z0, z1, col) => {
+      quad([x0, y0, z1], [x1 - x0, 0, 0], [0, y1 - y0, 0], col);            // top
+      quad([x0, y0, z0], [0, y1 - y0, 0], [x1 - x0, 0, 0], col);            // bottom
+      quad([x0, y0, z0], [x1 - x0, 0, 0], [0, 0, z1 - z0], col);            // -y (front)
+      quad([x0, y1, z0], [0, 0, z1 - z0], [x1 - x0, 0, 0], col);            // +y
+      quad([x0, y0, z0], [0, 0, z1 - z0], [0, y1 - y0, 0], col);            // -x
+      quad([x1, y0, z0], [0, y1 - y0, 0], [0, 0, z1 - z0], col); };         // +x
+    const cyl = (cx, cy, z0, z1, r0, r1, col, seg = 24, cap = true) => {
+      for (let i = 0; i < seg; i++) { const a = i / seg * 2 * Math.PI, b = (i + 1) / seg * 2 * Math.PI, ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b);
+        const nr = nz([(ca + cb) / 2, (sa + sb) / 2, (r0 - r1) / Math.max(1, z1 - z0)]);
+        tri4([cx + r0 * ca, cy + r0 * sa, z0], [cx + r0 * cb, cy + r0 * sb, z0], [cx + r1 * cb, cy + r1 * sb, z1], [cx + r1 * ca, cy + r1 * sa, z1], nr, col);
+        if (cap && r1 > 0) tri4([cx, cy, z1], [cx + r1 * ca, cy + r1 * sa, z1], [cx + r1 * cb, cy + r1 * sb, z1], [cx, cy, z1], [0, 0, 1], col); } };
+    const sphere = (c, r, colAt, seg = 32, ring = 16) => {
+      for (let j = 0; j < ring; j++) for (let i = 0; i < seg; i++) {
+        const pt = (ii, jj) => { const th = jj / ring * Math.PI, ph = ii / seg * 2 * Math.PI; return [Math.sin(th) * Math.cos(ph), Math.sin(th) * Math.sin(ph), Math.cos(th)]; };
+        const q = [pt(i, j), pt(i, j + 1), pt(i + 1, j + 1), pt(i + 1, j)];
+        for (const p of q) { P.push(c[0] + r * p[0], c[1] + r * p[1], c[2] + r * p[2]); N.push(-p[0], -p[1], -p[2]); const k = colAt(p[2]); Cc.push(k[0], k[1], k[2]); }
+        X.push(n, n + 1, n + 2, n, n + 2, n + 3); n += 4; } };
+    const mesh = () => n ? mkMesh(new Float32Array(P), new Uint32Array(X), new Float32Array(N), new Float32Array(Cc), false) : null;
+    return { quad, box, cyl, sphere, mesh };
+  }
+  // the machine's extent in world mm: every bank slot's cartridge outline + the manifold / extra parts
+  function machineBox() {
+    const B = FF.BANK, sim = FF.sim; const mn = [1e9, 1e9, 1e9], mx = [-1e9, -1e9, -1e9];
+    const put = w => { for (let i = 0; i < 3; i++) { mn[i] = Math.min(mn[i], w[i]); mx[i] = Math.max(mx[i], w[i]); } };
+    const nSlots = Math.max(B.n || 1, (B.cols || 8) * 4);
+    for (let k = 0; k < nSlots; k++) for (const x of [-5, 50]) for (const y of [0, 110]) for (const z of [-10, 190]) put(FF.bankToW(k, [x, y, z]));
+    if (sim && sim.xp) for (const p of sim.xp) { const g = p.grid; if (!g) continue;
+      for (const x of [g.mn[0], g.mx[0]]) for (const y of [g.mn[1], g.mx[1]]) for (const z of [g.mn[2], g.mx[2]]) put(FF.bankToW(B.cur, [x * 1e3, y * 1e3, z * 1e3])); }
+    return { mn, mx };
+  }
+  function build(bx) {
+    seed = 7;
+    const { mn, mx } = bx, cx = (mn[0] + mx[0]) / 2;
+    const T = mn[2] - 1, F = T - 914, Cl = F + 2440;                       // counter top, floor, ceiling
+    const yb = mx[1] + 40, yf = Math.min(mn[1] - 60, yb - 640);           // counter back (= back wall), counter front
+    const xl = cx - 2000, xr = cx + 2300, yF = yb - 4300;                  // room
+    const wx0 = cx - 650, wx1 = cx + 650, wz0 = T + 250, wz1 = Math.max(T + 1250, mx[2] + 120); // window
+    const cr0 = xl, cr1 = cx + 1350;                                       // counter run; fridge to the right of it
+    const shell = builder(), S = builder(), sky = builder(), glass = builder();
+    const WALL = [0.86, 0.84, 0.79], CEIL = [0.93, 0.93, 0.91];
+    // ---- room shell (inward faces, culled from outside)
+    for (let x = xl; x < xr; x += 140) { const w = Math.min(140, xr - x), c = jit([0.55, 0.38, 0.24], 0.12);   // oak planks
+      shell.quad([x, yF, F], [w - 2, 0, 0], [0, yb - yF, 0], c); shell.quad([x + w - 2, yF, F - 0.5], [2, 0, 0], [0, yb - yF, 0], [0.25, 0.17, 0.1]); }
+    shell.quad([xl, yF, Cl], [0, yb - yF, 0], [xr - xl, 0, 0], CEIL);
+    shell.quad([xl, yF, F], [0, yb - yF, 0], [0, 0, Cl - F], WALL);                     // left
+    shell.quad([xr, yF, F], [0, 0, Cl - F], [0, yb - yF, 0], WALL);                     // right
+    shell.quad([xl, yF, F], [0, 0, Cl - F], [xr - xl, 0, 0], WALL);                     // front
+    // back wall with the window opening + its reveal (150 mm wall)
+    shell.quad([xl, yb, F], [xr - xl, 0, 0], [0, 0, wz0 - F], WALL);
+    shell.quad([xl, yb, wz1], [xr - xl, 0, 0], [0, 0, Cl - wz1], WALL);
+    shell.quad([xl, yb, wz0], [wx0 - xl, 0, 0], [0, 0, wz1 - wz0], WALL);
+    shell.quad([wx1, yb, wz0], [xr - wx1, 0, 0], [0, 0, wz1 - wz0], WALL);
+    shell.quad([wx0, yb, wz0], [wx1 - wx0, 0, 0], [0, 150, 0], [0.95, 0.95, 0.93]);
+    shell.quad([wx0, yb, wz1], [0, 150, 0], [wx1 - wx0, 0, 0], [0.95, 0.95, 0.93]);
+    shell.quad([wx0, yb, wz0], [0, 150, 0], [0, 0, wz1 - wz0], [0.95, 0.95, 0.93]);
+    shell.quad([wx1, yb, wz0], [0, 0, wz1 - wz0], [0, 150, 0], [0.95, 0.95, 0.93]);
+    // baseboards
+    S.box(xl, xr, yF, yF + 12, F, F + 90, [0.95, 0.95, 0.93]); S.box(xl, xl + 12, yF, yb, F, F + 90, [0.95, 0.95, 0.93]); S.box(xr - 12, xr, yF, yb, F, F + 90, [0.95, 0.95, 0.93]);
+    // ---- base cabinets + counter
+    const CAB = [0.27, 0.36, 0.42], CABd = [0.22, 0.3, 0.35], STEEL = [0.72, 0.73, 0.75];
+    S.box(cr0, cr1, yf + 70, yb, F, F + 100, [0.12, 0.12, 0.13]);                          // toe kick
+    S.box(cr0, cr1, yf + 20, yb, F + 100, T - 40, CABd);                                    // carcass
+    for (let x = cr0 + 3; x < cr1 - 3; x += 600) { const w = Math.min(600, cr1 - 3 - x);
+      S.box(x, x + w - 3, yf + 2, yf + 20, T - 40 - 160, T - 43, CAB);                      // drawer front
+      S.box(x, x + w - 3, yf + 2, yf + 20, F + 103, T - 40 - 163, CAB);                     // door
+      S.box(x + w / 2 - 80, x + w / 2 + 80, yf - 14, yf + 2, T - 40 - 90, T - 40 - 78, STEEL);   // drawer pull
+      S.box(x + w - 50, x + w - 38, yf - 14, yf + 2, T - 400, T - 260, STEEL); }            // door pull
+    const QZ = [0.9, 0.89, 0.86];
+    S.box(cr0, cr1, yf - 20, yb, T - 40, T, QZ);                                            // quartz slab, 20 mm overhang
+    // sink + faucet (left of the machine)
+    const sx = Math.max(cr0 + 500, cx - 1200), sy = (yf + yb) / 2 + 20;
+    S.box(sx - 380, sx + 380, sy - 230, sy + 230, T, T + 1, [0.62, 0.63, 0.65]);
+    S.box(sx - 350, sx + 350, sy - 200, sy + 200, T + 0.5, T + 1.5, [0.3, 0.31, 0.33]);
+    S.cyl(sx, sy - 175, T + 1.5, T + 5, 25, 25, [0.15, 0.15, 0.16]);                       // drain
+    S.cyl(sx, yb - 60, T, T + 320, 18, 16, STEEL); S.box(sx - 14, sx + 14, yb - 260, yb - 60, T + 300, T + 325, STEEL); S.cyl(sx + 60, yb - 60, T, T + 90, 12, 12, STEEL);
+    // backsplash: white subway tile (150 x 75) with grey grout, up to the window sill / under the upper cabinets
+    const GROUT = [0.7, 0.7, 0.68];
+    S.quad([cr0, yb - 1, T], [cr1 - cr0, 0, 0], [0, 0, 460], GROUT);
+    for (let r = 0; T + r * 75 < T + 460; r++) { const z0 = T + r * 75, h = Math.min(73, T + 458 - z0);
+      for (let x = cr0 + (r % 2 ? -75 : 0); x < cr1; x += 150) { const x0 = Math.max(cr0, x + 1), x1 = Math.min(cr1, x + 149);
+        if (x1 <= x0 || (z0 + 1 > wz0 - 1 && x1 > wx0 && x0 < wx1)) continue; S.quad([x0, yb - 2, z0 + 1], [x1 - x0, 0, 0], [0, 0, h - 1], jit([0.96, 0.96, 0.94], 0.02)); } }
+    // window: frame, mullion, sill, glass
+    const WF = [0.97, 0.97, 0.96];
+    S.box(wx0 - 60, wx1 + 60, yb - 30, yb, wz0 - 25, wz0, WF);                              // sill board
+    S.box(wx0, wx1, yb + 60, yb + 110, wz0, wz0 + 50, WF); S.box(wx0, wx1, yb + 60, yb + 110, wz1 - 50, wz1, WF);
+    S.box(wx0, wx0 + 50, yb + 60, yb + 110, wz0, wz1, WF); S.box(wx1 - 50, wx1, yb + 60, yb + 110, wz0, wz1, WF);
+    S.box(cx - 20, cx + 20, yb + 60, yb + 110, wz0, wz1, WF); S.box(wx0, wx1, yb + 60, yb + 110, (wz0 + wz1) / 2 - 20, (wz0 + wz1) / 2 + 20, WF);
+    glass.quad([wx0, yb + 85, wz0], [wx1 - wx0, 0, 0], [0, 0, wz1 - wz0], [0.75, 0.85, 0.9]);
+    // upper cabinets either side of the window
+    const uz0 = T + 460, uz1 = Math.min(Cl - 40, uz0 + 760);
+    for (const [a, b] of [[cr0, wx0 - 120], [wx1 + 120, cr1]]) { if (b - a < 200) continue;
+      S.box(a, b, yb - 330, yb, uz0, uz1, CABd);
+      for (let x = a + 3; x < b - 3; x += 450) { const w = Math.min(450, b - 3 - x); S.box(x, x + w - 3, yb - 348, yb - 330, uz0 + 3, uz1 - 3, [0.94, 0.93, 0.9]);
+        S.box(x + w - 45, x + w - 33, yb - 362, yb - 348, uz0 + 20, uz0 + 160, STEEL); }
+      S.box(a, b, yb - 330, yb - 200, uz0 - 4, uz0, [0.9, 0.9, 0.85]); }                  // under-cabinet light strip
+    // fridge
+    S.box(cr1 + 20, cr1 + 930, yb - 760, yb - 20, F, F + 1800, [0.78, 0.79, 0.8]);
+    S.box(cr1 + 22, cr1 + 928, yb - 765, yb - 760, F + 1180, F + 1795, [0.82, 0.83, 0.84]);
+    S.box(cr1 + 22, cr1 + 928, yb - 765, yb - 760, F + 30, F + 1170, [0.82, 0.83, 0.84]);
+    S.box(cr1 + 60, cr1 + 80, yb - 800, yb - 765, F + 1250, F + 1650, STEEL); S.box(cr1 + 60, cr1 + 80, yb - 800, yb - 765, F + 700, F + 1100, STEEL);
+    // things on the counter (kept clear of the machine)
+    const kx = cx + 900; if (kx + 200 < cr1) {
+      S.box(kx - 200, kx + 200, yb - 420, yb - 140, T, T + 18, [0.62, 0.45, 0.28]);          // cutting board
+      S.cyl(kx + 330 < cr1 ? kx - 10 : kx, yb - 80, T, T + 25, 90, 90, [0.15, 0.15, 0.15]); }
+    S.cyl(cx - 700, yb - 180, T, T + 210, 85, 78, [0.2, 0.2, 0.22]); S.cyl(cx - 700, yb - 180, T + 210, T + 230, 50, 20, [0.2, 0.2, 0.22]);   // kettle
+    S.box(cx - 640, cx - 610, yb - 200, yb - 160, T + 60, T + 190, [0.2, 0.2, 0.22]);
+    for (let i = 0; i < 3; i++) { const r = 60 - i * 8; S.cyl(cr0 + 150 + i * 150, yb - 120, T, T + 220 - i * 40, r, r, [0.92, 0.9, 0.84]); S.cyl(cr0 + 150 + i * 150, yb - 120, T + 220 - i * 40, T + 235 - i * 40, r + 3, r + 3, [0.55, 0.4, 0.25]); }
+    S.cyl(cx - 1600, (yf + yb) / 2, T, T + 280, 60, 60, [0.97, 0.97, 0.95], 20); S.cyl(cx - 1600, (yf + yb) / 2, T, T + 300, 12, 12, STEEL);   // paper towels
+    // ceiling light
+    S.cyl(cx, (yb + yF) / 2 + 600, Cl - 60, Cl, 200, 230, [1, 0.98, 0.9]);
+    // a stool at the counter
+    for (const sxx of [cx - 450, cx + 450]) { const sy0 = yf - 380; S.cyl(sxx, sy0, F + 620, F + 660, 180, 180, [0.35, 0.22, 0.14]);
+      for (const [dx, dy] of [[-120, -120], [120, -120], [-120, 120], [120, 120]]) S.box(sxx + dx - 12, sxx + dx + 12, sy0 + dy - 12, sy0 + dy + 12, F, F + 620, [0.15, 0.15, 0.15]); }
+    // ---- outside: lawn, trees, a fence, sky
+    S.box(cx - 4500, cx + 4500, yb + 150, yb + 4500, F - 60, F - 50, [0.33, 0.5, 0.24]);
+    S.box(cx - 4500, cx + 4500, yb + 2600, yb + 2630, F - 50, F + 1200, [0.62, 0.52, 0.4]);
+    for (let i = 0; i < 9; i++) { const tx = cx - 3600 + i * 900 + (rnd() - 0.5) * 400, ty = yb + 2900 + rnd() * 1200, h = 2200 + rnd() * 1800;
+      S.cyl(tx, ty, F - 50, F + h * 0.35, 90, 70, [0.36, 0.26, 0.18], 10); S.cyl(tx, ty, F + h * 0.25, F + h, 700 + rnd() * 300, 0, jit([0.2, 0.38, 0.18], 0.15), 14, false); }
+    const SKY = z => z > 0 ? [0.55 - 0.25 * z, 0.72 - 0.2 * z, 0.92 - 0.05 * z] : [0.6, 0.66, 0.6];
+    sky.sphere([cx, yb, F], 4600, SKY);
+    return { shell: shell.mesh(), solid: S.mesh(), sky: sky.mesh(), glass: glass.mesh(), F, T, yb, yf, cx, Cl };
+  }
+  function ensure() {
+    const t = performance.now(); if (M && t - lastChk < 2000) return; lastChk = t;
+    const bx = machineBox(), k = bx.mn.concat(bx.mx).map(v => Math.round(v / 5)).join(',');
+    if (k === key && M) return; key = k;
+    if (M) for (const m of [M.shell, M.solid, M.sky, M.glass]) freeMesh(m);
+    M = build(bx); window.FFEnv.room = M;
+  }
+  function drawEnv() {
+    ensure(); if (!M) return;
+    gl.uniform1i(U.uUnlit, 1); gl.depthMask(false); if (M.sky) draw(M.sky, I, [1, 1, 1], 1, false); gl.depthMask(true); gl.uniform1i(U.uUnlit, 0);
+    gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); if (M.shell) draw(M.shell, I, [1, 1, 1], 1, false); gl.disable(gl.CULL_FACE);
+    if (M.solid) draw(M.solid, I, [1, 1, 1], 1, false);
+    if (M.glass) { gl.enable(gl.BLEND); gl.depthMask(false); draw(M.glass, I, [1, 1, 1], 0.12, false); gl.depthMask(true); gl.disable(gl.BLEND); }
+  }
+  const btn = document.createElement('button'); btn.id = 'envBtn';
+  const lab = () => { btn.textContent = on ? '🏠 Room' : '⬛ Room'; btn.title = on ? 'kitchen surroundings on (click to hide)' : 'kitchen surroundings off (click to show)'; };
+  lab(); (document.getElementById('bar') || document.body).appendChild(btn);
+  btn.onclick = () => { on = !on; window.FFEnv.on = on; localStorage.setItem('ffEnv1', on ? '1' : '0'); lab(); };
+  window.FFEnv = { on, draw: drawEnv, room: null };
 })();
 </script>
 <script id="ffTel">
