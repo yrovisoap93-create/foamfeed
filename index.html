@@ -7188,6 +7188,79 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
   window.FFFlow = { start, stop: () => stop(), state: () => T || last, ui };
 })();
 </script>
+<script id="ffSound">/* ============================================================ FoamFeed — pill impact sounds
+   Every frame each live pill's velocity change is compared with what gravity alone would give over the simulated time
+   since the last frame; the rest is an impact (wall, chute, manifold, gate, belt or another pill). Impacts above
+   0.12 m/s play a short synthesized click, louder for harder hits:
+   - pressed / coated tablets: hard, bright click (a short noise burst + a high ring)
+   - hard gelatin capsules:     lighter, hollow tick (higher, very short)
+   - softgels:                  dull thud (low, damped)
+   Bigger / heavier pills ring lower. Sounds are per pill rate-limited (40 ms) and capped at 24 per second overall.
+   Web Audio needs a click on the page before it can play; the 🔊 button toggles sound (remembered in this browser). */
+(() => {
+  'use strict';
+  const FF = window.__FF; if (!FF) return;
+  const $ = id => document.getElementById(id);
+  const KEY = 'ffSound1';
+  let on = localStorage.getItem(KEY) !== '0', ac = null, master = null, noise = null;
+  const last = new Map();   // pill id -> { v: [vx,vy,vz], t: sim time, hit: wall-clock ms of its last sound }
+  let budget = 24, budgetT = 0; const stats = {};
+  function audio() {
+    if (ac) return ac;
+    try { ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; }
+    master = ac.createGain(); master.gain.value = 0.5; master.connect(ac.destination);
+    const n = ac.sampleRate * 0.25, b = ac.createBuffer(1, n, ac.sampleRate), d = b.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+    noise = b; return ac;
+  }
+  // one impact: v = impact speed (m/s), sp = pill spec, m = mass (kg)
+  function click(v, sp) {
+    const A = audio(); if (!A || A.state !== 'running') return;
+    const t = A.currentTime, mat = sp.mat || 'pressed', size = Math.max(sp.L || 0, sp.W || 0) || 8;   // mm
+    const amp = Math.min(1, (v - 0.12) / 1.2) * (mat === 'softgel' ? 0.6 : 1) + 0.04;
+    // ring frequency: smaller pills ring higher
+    const base = mat === 'softgel' ? 380 : mat === 'gelcap' ? 2600 : 1900, f = base * Math.pow(8 / size, 0.8) * (0.93 + Math.random() * 0.14);
+    const dec = mat === 'softgel' ? 0.035 : mat === 'gelcap' ? 0.018 : 0.03;
+    const g = A.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(amp, t + 0.0015); g.gain.exponentialRampToValueAtTime(0.0001, t + dec * 2.2); g.connect(master);
+    // noise burst (the contact) through a band-pass
+    const ns = A.createBufferSource(); ns.buffer = noise; ns.playbackRate.value = 0.8 + Math.random() * 0.4;
+    const bp = A.createBiquadFilter(); bp.type = mat === 'softgel' ? 'lowpass' : 'bandpass'; bp.frequency.value = mat === 'softgel' ? 900 : f * 1.6; bp.Q.value = mat === 'softgel' ? 0.7 : 1.2;
+    const ng = A.createGain(); ng.gain.value = mat === 'softgel' ? 0.5 : 0.8; ns.connect(bp); bp.connect(ng); ng.connect(g);
+    ns.start(t, Math.random() * 0.2, dec * 2.5);
+    // body ring
+    const o = A.createOscillator(); o.type = mat === 'softgel' ? 'sine' : 'triangle'; o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(f * 0.92, t + dec * 2);
+    const og = A.createGain(); og.gain.value = mat === 'gelcap' ? 0.35 : mat === 'softgel' ? 0.7 : 0.45; o.connect(og); og.connect(g); o.start(t); o.stop(t + dec * 2.5);
+  }
+  function frame() {
+    requestAnimationFrame(frame);
+    const sim = FF.sim; if (!sim) return;
+    const B = sim.bodies, now = sim.t, wall = performance.now(), gz = sim.P.gravity || [0, 0, -9.81];
+    if (wall - budgetT > 1000) { budget = 24; budgetT = wall; }
+    const seen = new Set();
+    for (let i = 0; i < B.n; i++) {
+      if (!B.alive[i]) continue; const id = B.id[i]; seen.add(id);
+      const L = last.get(id), v = [B.vx[i], B.vy[i], B.vz[i]];
+      if (!L) { last.set(id, { v, t: now, hit: 0 }); continue; }
+      const dt = now - L.t;
+      if (on && dt > 0 && dt < 0.25 && FF.paused !== true) {
+        const dx = v[0] - L.v[0] - gz[0] * dt, dy = v[1] - L.v[1] - gz[1] * dt, dz = v[2] - L.v[2] - gz[2] * dt, dv = Math.hypot(dx, dy, dz);
+        if (dv > 0.12 && wall - L.hit > 40 && budget > 0) { budget--; L.hit = wall; const mt = B.type[i].spec.mat || 'pressed'; stats[mt] = (stats[mt] || 0) + 1; click(dv, B.type[i].spec); }
+      }
+      L.v = v; L.t = now;
+    }
+    if (last.size > seen.size + 50) for (const k of last.keys()) if (!seen.has(k)) last.delete(k);
+  }
+  const btn = document.createElement('button'); btn.id = 'sndBtn';
+  const lab = () => { btn.textContent = on ? '🔊 Sound' : '🔇 Sound'; btn.title = on ? 'pill impact sounds on (click to mute)' : 'pill impact sounds off (click to turn on)'; };
+  lab(); ($('bar') || document.body).appendChild(btn);
+  btn.onclick = () => { on = !on; localStorage.setItem(KEY, on ? '1' : '0'); lab(); if (on) { const A = audio(); if (A && A.state !== 'running') A.resume(); } };
+  // browsers only allow audio after a user gesture
+  const unlock = () => { if (!on) return; const A = audio(); if (A && A.state !== 'running') A.resume(); };
+  window.addEventListener('pointerdown', unlock, { capture: true }); window.addEventListener('keydown', unlock, { capture: true });
+  requestAnimationFrame(frame);
+  window.FFSound = { stats, get on() { return on; }, set on(x) { on = !!x; lab(); }, click };
+})();
+</script>
 <script id="ffTel">
 /* FoamFeed field data: anonymous jam / double-feed statistics from every user of the web app (opt-out).
    Sends to a Google Apps Script web app that appends rows to a Google Sheet (see the repo's telemetry/Code.gs).
