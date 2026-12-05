@@ -7131,12 +7131,15 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
     const sim = FF.sim; if (!sim || T) return;
     if (!sim.xp || !sim.xp.length) { FF.toast('No manifold / imported part in this design'); return; }
     T = { sim, t0: sim.t, tLast: sim.t, acc: 0, next: 0, spawned: 0, through: 0, hung: 0, escaped: 0, live: new Map(), travel: [], perSlot: {}, hangSpots: new Map(), escSpots: new Map(), noPP0: sim.noPP, rpm0: sim.P.rpm, wall0: Date.now() };
+    // the test pills fall past the running dispenser's S2 / S3 beams; they are not a dose, so the controller only logs what
+    // it sees (no lot-reject lock) while the test runs; restored on stop
+    if (sim.ctrl) { T.lock0 = sim.ctrl.lock_on_reject; sim.ctrl.lock_on_reject = false; }
     sim.noPP = true; if (FF.paused && $('btnPause')) $('btnPause').click();
     iv = setInterval(tick, 50); render();
   }
   function stop(why) {
     if (!T) return; clearInterval(iv); iv = null;
-    const sim = T.sim; sim.noPP = T.noPP0;
+    const sim = T.sim; sim.noPP = T.noPP0; if (sim.ctrl) sim.ctrl.lock_on_reject = T.lock0;
     for (const [, p] of T.live) if (sim.bodies.alive[p.i]) sim.bodies.alive[p.i] = 0;   // clear the test pills out of the manifold
     T.done = { why: why || 'stopped' }; last = T; T = null; render();
   }
