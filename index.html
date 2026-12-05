@@ -7192,9 +7192,9 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
    Every frame each live pill's velocity change is compared with what gravity alone would give over the simulated time
    since the last frame; the rest is an impact (wall, chute, manifold, gate, belt or another pill). Impacts above
    0.12 m/s play a short synthesized click, louder for harder hits:
-   - pressed / coated tablets: hard, bright click (a short noise burst + a high ring)
-   - hard gelatin capsules:     lighter, hollow tick (higher, very short)
-   - softgels:                  dull thud (low, damped)
+   - pressed / coated tablets: short broad click + a low knock from the surface
+   - hard gelatin capsules:     lighter, shorter tick
+   - softgels:                  dull, muffled thud
    Bigger / heavier pills ring lower. Sounds are per pill rate-limited (40 ms) and capped at 24 per second overall.
    Web Audio needs a click on the page before it can play; the 🔊 button toggles sound (remembered in this browser). */
 (() => {
@@ -7214,22 +7214,24 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
     noise = b; return ac;
   }
   // one impact: v = impact speed (m/s), sp = pill spec, m = mass (kg)
+  /* one impact: v = impact speed (m/s), sp = pill spec. Mostly a very short filtered noise burst (a real pill hit is a broad
+     click, ~5-15 ms), plus a quiet low "thock" from the surface it hits. No long pitched ring (that is what sounded tinny). */
   function click(v, sp) {
     const A = audio(); if (!A || A.state !== 'running') return;
-    const t = A.currentTime, mat = sp.mat || 'pressed', size = Math.max(sp.L || 0, sp.W || 0) || 8;   // mm
-    const amp = Math.min(1, (v - 0.12) / 1.2) * (mat === 'softgel' ? 0.6 : 1) + 0.04;
-    // ring frequency: smaller pills ring higher
-    const base = mat === 'softgel' ? 380 : mat === 'gelcap' ? 2600 : 1900, f = base * Math.pow(8 / size, 0.8) * (0.93 + Math.random() * 0.14);
-    const dec = mat === 'softgel' ? 0.035 : mat === 'gelcap' ? 0.018 : 0.03;
-    const g = A.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(amp, t + 0.0015); g.gain.exponentialRampToValueAtTime(0.0001, t + dec * 2.2); g.connect(master);
-    // noise burst (the contact) through a band-pass
+    const t = A.currentTime, mat = sp.mat || 'pressed', size = Math.max(sp.L || 0, sp.W || 0) || 8, sz = Math.pow(8 / size, 0.5);   // mm
+    const amp = Math.min(1, (v - 0.12) / 1.2) * (mat === 'softgel' ? 0.7 : 1) + 0.04;
+    const dec = (mat === 'softgel' ? 0.016 : mat === 'gelcap' ? 0.007 : 0.010) * (0.85 + Math.random() * 0.3);
+    const out = A.createBiquadFilter(); out.type = 'lowpass'; out.frequency.value = mat === 'softgel' ? 1800 : 6500; out.Q.value = 0.5; out.connect(master);
+    const g = A.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(amp, t + 0.0008); g.gain.exponentialRampToValueAtTime(0.0001, t + dec * 3); g.connect(out);
+    // contact click: band-limited noise, centre set by the pill (small / hard = higher)
     const ns = A.createBufferSource(); ns.buffer = noise; ns.playbackRate.value = 0.8 + Math.random() * 0.4;
-    const bp = A.createBiquadFilter(); bp.type = mat === 'softgel' ? 'lowpass' : 'bandpass'; bp.frequency.value = mat === 'softgel' ? 900 : f * 1.6; bp.Q.value = mat === 'softgel' ? 0.7 : 1.2;
-    const ng = A.createGain(); ng.gain.value = mat === 'softgel' ? 0.5 : 0.8; ns.connect(bp); bp.connect(ng); ng.connect(g);
-    ns.start(t, Math.random() * 0.2, dec * 2.5);
-    // body ring
-    const o = A.createOscillator(); o.type = mat === 'softgel' ? 'sine' : 'triangle'; o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(f * 0.92, t + dec * 2);
-    const og = A.createGain(); og.gain.value = mat === 'gelcap' ? 0.35 : mat === 'softgel' ? 0.7 : 0.45; o.connect(og); og.connect(g); o.start(t); o.stop(t + dec * 2.5);
+    const bp = A.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = (mat === 'softgel' ? 700 : mat === 'gelcap' ? 3200 : 2400) * sz * (0.9 + Math.random() * 0.2); bp.Q.value = 0.8;
+    ns.connect(bp); bp.connect(g); ns.start(t, Math.random() * 0.2, dec * 3.5);
+    // surface knock: a quick low sine drop, the plastic panel taking the hit
+    const o = A.createOscillator(); o.type = 'sine'; const f0 = (mat === 'softgel' ? 220 : 420) * (0.9 + Math.random() * 0.2);
+    o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f0 * 0.6, t + 0.03);
+    const og = A.createGain(); og.gain.setValueAtTime(0.0001, t); og.gain.exponentialRampToValueAtTime(amp * (mat === 'softgel' ? 0.6 : 0.35), t + 0.001); og.gain.exponentialRampToValueAtTime(0.0001, t + 0.035);
+    o.connect(og); og.connect(out); o.start(t); o.stop(t + 0.04);
   }
   function frame() {
     requestAnimationFrame(frame);
