@@ -7199,14 +7199,25 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
   const FF = window.__FF; if (!FF) return;
   const $ = id => document.getElementById(id);
   const KEY = 'ffSound1';
-  let on = localStorage.getItem(KEY) !== '0', ac = null, master = null, noise = null;
+  let on = localStorage.getItem(KEY) !== '0', ac = null, master = null, rev = null;
   const last = new Map();   // pill id -> { v: [vx,vy,vz], t: sim time, hit: wall-clock ms of its last sound }
   let budget = 24, budgetT = 0; const stats = {};
   function audio() {
     if (ac) return ac;
     try { ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; }
     master = ac.createGain(); master.gain.value = 0.5; master.connect(ac.destination);
-    loadClips(ac); return ac;
+    loadClips(ac);
+    /* manifold reverberation: a decaying noise tail (T60 60 ms, mostly 0.8-9 kHz: the printed shell's ring), level set so a
+       recorded flat-sheet hit played through it decays like the hits in Justin's recording of a bottle of Advil poured into
+       the printed manifold (mic 17 cm away): about 12-23 ms to -20 dB, against 5-6 ms dry. */
+    const L = Math.floor(ac.sampleRate * 0.25), ir = ac.createBuffer(1, L, ac.sampleRate), d = ir.getChannelData(0);
+    { const re = new Float32Array(L); let e = 0; for (let i = Math.floor(ac.sampleRate * 0.001); i < L; i++) { re[i] = (Math.random() * 2 - 1) * Math.exp(-6.9 * i / ac.sampleRate / 0.06); }
+      // shape: a one-pole high-pass (~800 Hz) then low-pass (~9 kHz)
+      let hp = 0, xp = 0, lp = 0; const ah = Math.exp(-2 * Math.PI * 800 / ac.sampleRate), al = Math.exp(-2 * Math.PI * 9000 / ac.sampleRate);
+      for (let i = 0; i < L; i++) { hp = ah * (hp + re[i] - xp); xp = re[i]; lp = (1 - al) * hp + al * lp; d[i] = lp; e += lp * lp; }
+      const k = 0.4 / Math.sqrt(e || 1); for (let i = 0; i < L; i++) d[i] *= k; }
+    rev = ac.createConvolver(); rev.normalize = false; rev.buffer = ir; rev.connect(master);
+    return ac;
   }
   // one impact: v = impact speed (m/s), sp = pill spec, m = mass (kg)
   /* Real impact recordings: Justin dropping a pill ~7 cm onto polycarbonate (13 hits, 94 ms each, 22 kHz mono). Each impact plays a
@@ -7219,7 +7230,29 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
     for (const b of CLIPS) { const bin = atob(b), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
       A.decodeAudioData(u.buffer).then(x => bufs.push(x), () => {}); }
   }
-  function click(v, sp) {
+  /* early reflections: from the pill, cast rays along +-x, +-y, +-z against the manifold / extra parts (running dispenser's
+     coordinates, metres); each wall that is hit sends back an echo delayed by the extra path 2 d / 343 m/s, weaker with
+     distance (hard plastic, 70 % reflected). Outside the manifold (inside the cartridge) only a quieter tail. */
+  const DIRS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+  function rayDist(tr, o, dir) {
+    let best = 0.4; for (let i = 0; i < tr.length; i += 9) {
+      const e1x = tr[i + 3] - tr[i], e1y = tr[i + 4] - tr[i + 1], e1z = tr[i + 5] - tr[i + 2], e2x = tr[i + 6] - tr[i], e2y = tr[i + 7] - tr[i + 1], e2z = tr[i + 8] - tr[i + 2];
+      const px = dir[1] * e2z - dir[2] * e2y, py = dir[2] * e2x - dir[0] * e2z, pz = dir[0] * e2y - dir[1] * e2x, det = e1x * px + e1y * py + e1z * pz; if (Math.abs(det) < 1e-12) continue;
+      const iv = 1 / det, tx = o[0] - tr[i], ty = o[1] - tr[i + 1], tz = o[2] - tr[i + 2], u = (tx * px + ty * py + tz * pz) * iv; if (u < 0 || u > 1) continue;
+      const qx = ty * e1z - tz * e1y, qy = tz * e1x - tx * e1z, qz = tx * e1y - ty * e1x, w = (dir[0] * qx + dir[1] * qy + dir[2] * qz) * iv; if (w < 0 || u + w > 1) continue;
+      const t = (e2x * qx + e2y * qy + e2z * qz) * iv; if (t > 1e-4 && t < best) best = t; }
+    return best; }
+  const echoCache = new Map(); let echoSim = null;   // per 10 mm cell (the ray casts are brute force over the manifold's triangles)
+  function echoes(pos) {
+    const sim = FF.sim; if (!pos || !sim || !sim.xp) return null;
+    if (echoSim !== sim) { echoCache.clear(); echoSim = sim; }
+    const key = Math.round(pos[0] * 100) + ',' + Math.round(pos[1] * 100) + ',' + Math.round(pos[2] * 100);
+    if (echoCache.has(key)) return echoCache.get(key);
+    const out = [];
+    for (const p of sim.xp) { const G = p.grid, TR = p.ref && p.ref.tris; if (!G || !TR || pos[0] < G.mn[0] || pos[0] > G.mx[0] || pos[1] < G.mn[1] || pos[1] > G.mx[1] || pos[2] < G.mn[2] || pos[2] > G.mx[2]) continue;
+      for (const dv of DIRS) { const d = rayDist(TR, pos, dv); if (d < 0.4) out.push(d); } }
+    const r = out.length ? out : null; if (echoCache.size > 20000) echoCache.clear(); echoCache.set(key, r); return r; }
+  function click(v, sp, pos) {
     const A = audio(); if (!A || A.state !== 'running') return; loadClips(A); if (!bufs.length) return;
     const t = A.currentTime, mat = sp.mat || 'pressed', size = Math.max(sp.L || 0, sp.W || 0) || 8;   // mm
     // the clips were recorded from a ~7 cm drop = 1.17 m/s impact: that plays at full recorded level, slower hits scale down
@@ -7228,7 +7261,12 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
     const src = A.createBufferSource(); src.buffer = bufs[Math.floor(Math.random() * bufs.length)]; src.playbackRate.value = rate;
     const g = A.createGain(); g.gain.value = amp * (mat === 'gelcap' ? 0.75 : 1);
     if (mat === 'softgel') { const lp = A.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1400; lp.Q.value = 0.5; src.connect(lp); lp.connect(g); } else src.connect(g);
-    g.connect(master); src.start(t);
+    g.connect(master);
+    const E = echoes(pos);   // inside the manifold: echoes from its walls + the shell's reverberation
+    if (E) { for (const d of E) { const dl = A.createDelay(0.01); dl.delayTime.value = Math.min(0.0099, 2 * d / 343); const eg = A.createGain(); eg.gain.value = 0.7 * 0.05 / (0.05 + 2 * d); g.connect(dl); dl.connect(eg); eg.connect(master); }
+      if (rev) g.connect(rev); }
+    else if (rev) { const tg = A.createGain(); tg.gain.value = 0.5; g.connect(tg); tg.connect(rev); }
+    src.start(t);
   }
   function frame() {
     requestAnimationFrame(frame);
@@ -7243,7 +7281,7 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
       const dt = now - L.t;
       if (on && dt > 0 && dt < 0.25 && FF.paused !== true) {
         const dx = v[0] - L.v[0] - gz[0] * dt, dy = v[1] - L.v[1] - gz[1] * dt, dz = v[2] - L.v[2] - gz[2] * dt, dv = Math.hypot(dx, dy, dz);
-        if (dv > 0.12 && wall - L.hit > 40 && budget > 0) { budget--; L.hit = wall; const mt = B.type[i].spec.mat || 'pressed'; stats[mt] = (stats[mt] || 0) + 1; click(dv, B.type[i].spec); }
+        if (dv > 0.12 && wall - L.hit > 40 && budget > 0) { budget--; L.hit = wall; const mt = B.type[i].spec.mat || 'pressed'; stats[mt] = (stats[mt] || 0) + 1; click(dv, B.type[i].spec, [B.px[i], B.py[i], B.pz[i]]); }
       }
       L.v = v; L.t = now;
     }
@@ -7257,7 +7295,7 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
   const unlock = () => { if (!on) return; const A = audio(); if (A && A.state !== 'running') A.resume(); };
   window.addEventListener('pointerdown', unlock, { capture: true }); window.addEventListener('keydown', unlock, { capture: true });
   requestAnimationFrame(frame);
-  window.FFSound = { stats, get clips() { return bufs ? bufs.length : 0; }, get on() { return on; }, set on(x) { on = !!x; lab(); }, click };
+  window.FFSound = { stats, echoes, get clips() { return bufs ? bufs.length : 0; }, get on() { return on; }, set on(x) { on = !!x; lab(); }, click };
 })();
 </script>
 <script id="ffTel">
