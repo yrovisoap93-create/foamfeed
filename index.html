@@ -4338,7 +4338,8 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     // the collision grid is rebuilt a moment after the last change so dragging a slider stays smooth -- except when the sim
     // has no part collision at all yet (new sim after a switch): then at once, or pills fall through for those 60 ms
     const go = () => { if (!sim) return; const kc = BANK.cur, s = bankS(kc), bt = bankT(kc), sh = t => { if (s > 0 && !bt[0] && !bt[1] && !bt[2]) return t; const o = new Float64Array(t.length); for (let i = 0; i < t.length; i += 3) { o[i] = s * (t[i] - bt[0] * 1e-3); o[i + 1] = s * (t[i + 1] - bt[1] * 1e-3); o[i + 2] = t[i + 2] - bt[2] * 1e-3; } return o; };
-      sim.setExtraParts(XP.map(p => ({ name: p.name, tris: sh(p.tris), grid: p.grid, mu: p.mu, rest: p.rest, solid: p.solid, count: p.count })));
+      const envP = window.FFEnv && FFEnv.colliders ? FFEnv.colliders(kc) : [];   // kitchen counter / floor (env.js), appended after the CAD parts
+      sim.setExtraParts(XP.map(p => ({ name: p.name, tris: sh(p.tris), grid: p.grid, mu: p.mu, rest: p.rest, solid: p.solid, count: p.count })).concat(envP));
       if (sim.xp) sim.xp.forEach((q, k) => { if (XP[k]) XP[k].grid = q.grid; }); };
     if (XP.length && !(sim.xp && sim.xp.length)) go(); else xpT = setTimeout(go, 60);
   }
@@ -4680,7 +4681,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     return true;
   }
   window.__FFgl = { gl, draw, mkMesh, freeMesh, U, m4 };
-  window.__FF = { pillTypeOf: sp => FFx.makePillType(FFx.normSpec(sp)), bankToW: (k, p, u) => bankToW(k, p, u), bankToL: (k, p, u) => bankToL(k, p, u), userDefault: () => userDefault(true), benchSpec: p => benchSpec(p), specEncode: o => specEncode(o), applyProfile: (k, p) => applyProfile(k, p), softGet: () => JSON.parse(JSON.stringify(softGet())), get unitProf() { return BANK.units.map(u => u.prof || null); }, applySetup: o => applySetup(o), checkSetup: o => checkSetup(o), snapshot: () => { S.bank = bankSave(); return JSON.parse(JSON.stringify(setupObj())); }, bankSave: () => JSON.parse(JSON.stringify(bankSave())), bankCall: (k, n) => bankCall(k, n), bankBusy: () => bankBusy(), activate: k => activate(k), pillsLeft: k => pillsLeft(k), pillLabel: p => pillLabel(p), mergePill: (a, b) => mergePill(a, b), usePill: p => { const q = mergePill(S.pill, p); for (const k of Object.keys(S.pill)) delete S.pill[k]; Object.assign(S.pill, q); syncUI(); later(rebuildPills, 50); }, toast: m => toast(m), fitAll: () => fitAll(), get paused() { return !!S.paused; }, get BANKq() { return BANK.q; }, clearQueue: () => { BANK.q = []; },
+  window.__FF = { xpApply: () => xpApply(), triGrid: FFx.triGrid, pillTypeOf: sp => FFx.makePillType(FFx.normSpec(sp)), bankToW: (k, p, u) => bankToW(k, p, u), bankToL: (k, p, u) => bankToL(k, p, u), userDefault: () => userDefault(true), benchSpec: p => benchSpec(p), specEncode: o => specEncode(o), applyProfile: (k, p) => applyProfile(k, p), softGet: () => JSON.parse(JSON.stringify(softGet())), get unitProf() { return BANK.units.map(u => u.prof || null); }, applySetup: o => applySetup(o), checkSetup: o => checkSetup(o), snapshot: () => { S.bank = bankSave(); return JSON.parse(JSON.stringify(setupObj())); }, bankSave: () => JSON.parse(JSON.stringify(bankSave())), bankCall: (k, n) => bankCall(k, n), bankBusy: () => bankBusy(), activate: k => activate(k), pillsLeft: k => pillsLeft(k), pillLabel: p => pillLabel(p), mergePill: (a, b) => mergePill(a, b), usePill: p => { const q = mergePill(S.pill, p); for (const k of Object.keys(S.pill)) delete S.pill[k]; Object.assign(S.pill, q); syncUI(); later(rebuildPills, 50); }, toast: m => toast(m), fitAll: () => fitAll(), get paused() { return !!S.paused; }, get BANKq() { return BANK.q; }, clearQueue: () => { BANK.q = []; },
     get sim() { return sim; }, ctS: () => ctS(), applyCtrl: () => applyCtrl(), syncCtrlUI: () => syncCtrlUI(), feedReq: n => feedReq(n), S, cam, setPreset, frame, step: n => sim.step(n), render, BANK, setBankN, beltMesh, get idleBelt() { return idleBelt; }, get dustGL() { return dustGL; } };
 
   newSim(); syncUI(); applyFoam(); applyParams(); applyTex();
@@ -7108,7 +7109,7 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
     while (T.acc >= 1 && T.live.size < 380 - S.length) { T.acc -= 1; for (const k of S) if (spawn(sim, k)) T.spawned++; }
     // the manifold's box (running dispenser's coords): leaving it in its lowest quarter = out of the outlet (through);
     // leaving it higher up = a pill got out through a gap or over an edge (escaped). Hitting the kill floor = through.
-    const G = sim.xp.reduce((a, p) => a ? { mn: a.mn.map((v, j) => Math.min(v, p.grid.mn[j])), mx: a.mx.map((v, j) => Math.max(v, p.grid.mx[j])) } : { mn: p.grid.mn.slice(), mx: p.grid.mx.slice() }, null);
+    const G = sim.xp.filter(p => !(p.ref && p.ref.env)).reduce((a, p) => a ? { mn: a.mn.map((v, j) => Math.min(v, p.grid.mn[j])), mx: a.mx.map((v, j) => Math.max(v, p.grid.mx[j])) } : { mn: p.grid.mn.slice(), mx: p.grid.mx.slice() }, null);
     const zOut = G.mn[2] + 0.25 * (G.mx[2] - G.mn[2]), mg = 2e-3;
     const outside = (x, y, z) => x < G.mn[0] - mg || x > G.mx[0] + mg || y < G.mn[1] - mg || y > G.mx[1] + mg || z < G.mn[2] - mg;
     const finish = (id, p, x, y, z) => { T.live.delete(id);
@@ -7118,7 +7119,7 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
       const i = p.i;
       if (B.id[i] !== id || !B.alive[i]) { const L = p.last || [0, 0, 0]; finish(id, p, L[0], L[1], L[2]); continue; }   // removed by the engine (kill floor / box)
       const x = B.px[i], y = B.py[i], z = B.pz[i]; p.last = [x, y, z];
-      if (now - p.t0 > 0.2 && outside(x, y, z)) { B.alive[i] = 0; finish(id, p, x, y, z); continue; }
+      if (now - p.t0 > 0.2 && outside(x, y, z)) { finish(id, p, x, y, z); continue; }   // left the manifold: counted, then it falls on (counter / kill floor)
       const v = Math.hypot(B.vx[i], B.vy[i], B.vz[i]);
       p.slowT = v < SLOW && now - p.t0 > 0.3 ? p.slowT + dt : 0;
       if (p.slowT > HANG_S || now - p.t0 > MAX_S) { const w = world(sim, i); spot(T.hangSpots, w, p.k); T.hung++; B.alive[i] = 0; T.live.delete(id); }
@@ -7253,7 +7254,7 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
     const key = Math.round(pos[0] * 100) + ',' + Math.round(pos[1] * 100) + ',' + Math.round(pos[2] * 100);
     if (echoCache.has(key)) return echoCache.get(key);
     const out = [];
-    for (const p of sim.xp) { const G = p.grid, TR = p.ref && p.ref.tris; if (!G || !TR || pos[0] < G.mn[0] || pos[0] > G.mx[0] || pos[1] < G.mn[1] || pos[1] > G.mx[1] || pos[2] < G.mn[2] || pos[2] > G.mx[2]) continue;
+    for (const p of sim.xp) { const G = p.grid, TR = p.ref && p.ref.tris; if (!G || !TR || p.ref.env || pos[0] < G.mn[0] || pos[0] > G.mx[0] || pos[1] < G.mn[1] || pos[1] > G.mx[1] || pos[2] < G.mn[2] || pos[2] > G.mx[2]) continue;
       for (const dv of DIRS) { const d = rayDist(TR, pos, dv); if (d < 0.4) out.push(d); } }
     const r = out.length ? out : null; if (echoCache.size > 20000) echoCache.clear(); echoCache.set(key, r); return r; }
   // camera-relative position of a pill (sim metres of the running dispenser -> world mm -> listener frame, metres)
@@ -7468,7 +7469,7 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
     const put = w => { for (let i = 0; i < 3; i++) { mn[i] = Math.min(mn[i], w[i]); mx[i] = Math.max(mx[i], w[i]); } };
     const nSlots = Math.max(B.n || 1, (B.cols || 8) * 4);
     for (let k = 0; k < nSlots; k++) for (const x of [-5, 50]) for (const y of [0, 110]) for (const z of [-10, 190]) put(FF.bankToW(k, [x, y, z]));
-    if (sim && sim.xp) for (const p of sim.xp) { const g = p.grid; if (!g) continue;
+    if (sim && sim.xp) for (const p of sim.xp) { const g = p.grid; if (!g || (p.ref && p.ref.env)) continue;
       for (const x of [g.mn[0], g.mx[0]]) for (const y of [g.mn[1], g.mx[1]]) for (const z of [g.mn[2], g.mx[2]]) put(FF.bankToW(B.cur, [x * 1e3, y * 1e3, z * 1e3])); }
     return { mn, mx };
   }
@@ -7562,15 +7563,48 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
       S.cyl(tx, ty, F - 50, F + h * 0.35, 90, 70, [0.36, 0.26, 0.18], 10); S.cyl(tx, ty, F + h * 0.25, F + h, 700 + rnd() * 300, 0, jit([0.2, 0.38, 0.18], 0.15), 14, false); }
     const SKY = z => z > 0 ? [0.55 - 0.25 * z, 0.72 - 0.2 * z, 0.92 - 0.05 * z] : [0.6, 0.66, 0.6];
     sky.sphere([cx, yb, F], 4600, SKY);
-    return { shell: shell.mesh(), solid: S.mesh(), sky: sky.mesh(), glass: glass.mesh(), F, T, yb, yf, cx, Cl };
+    return { shell: shell.mesh(), solid: S.mesh(), sky: sky.mesh(), glass: glass.mesh(), F, T, yb, yf, yF, xl, xr, cx, Cl, cr0, cr1 };
   }
   function ensure() {
     const t = performance.now(); if (M && t - lastChk < 2000) return; lastChk = t;
     const bx = machineBox(), k = bx.mn.concat(bx.mx).map(v => Math.round(v / 5)).join(',');
     if (k === key && M) return; key = k;
     if (M) for (const m of [M.shell, M.solid, M.sky, M.glass]) freeMesh(m);
-    M = build(bx); window.FFEnv.room = M;
+    M = build(bx); window.FFEnv.room = M; colKey = '';
+    if (FF.xpApply) FF.xpApply();   // hand the new countertop / floor to the physics
   }
+  /* ---- colliders: the countertop slab, the cabinet fronts + toe kick, and the floor (kill only), as extra solid parts in the
+     running dispenser's coordinates (metres). Pills leaving the manifold land on the counter, roll, can fall off the front;
+     the room floor is the kill floor (pills are removed when they reach it). A coarse 50 mm collision grid (these are
+     a few big triangles). Materials: quartz (mu 0.25, e 0.45), painted wood (0.35, 0.35), oak floor (0.4, 0.4), walls. */
+  let colKey = '', colCache = null;
+  function boxTris(x0, x1, y0, y1, z0, z1) { const c = [[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]];
+    const f = [[0, 1, 2], [0, 2, 3], [4, 6, 5], [4, 7, 6], [0, 5, 1], [0, 4, 5], [1, 6, 2], [1, 5, 6], [2, 7, 3], [2, 6, 7], [3, 4, 0], [3, 7, 4]], o = [];
+    for (const t of f) for (const v of t) o.push(c[v]); return o; }
+  function quadTris(a, b, c, d) { return [a, b, c, a, c, d]; }
+  function colliders(cur) {
+    if (!on) return [];
+    ensure(); if (!M) return [];
+    const k = cur + '|' + key; if (k === colKey && colCache) return colCache;
+    const r = M, toS = pts => { const o = new Float64Array(pts.length * 3); pts.forEach((p, i) => { const l = FF.bankToL(cur, p); o[i * 3] = l[0] / 1e3; o[i * 3 + 1] = l[1] / 1e3; o[i * 3 + 2] = l[2] / 1e3; }); return o; };
+    const part = (name, pts, mu, rest) => { const tris = toS(pts); return { name, tris, grid: FF.triGrid(tris, 0.05, 0.004), mu, rest, solid: true, count: false, env: true }; };
+    colCache = [
+      part('countertop', boxTris(r.cr0, r.cr1, r.yf - 20, r.yb, r.T - 40, r.T), 0.25, 0.45),
+      part('cabinets', boxTris(r.cr0, r.cr1, r.yf + 2, r.yb, r.F + 100, r.T - 40).concat(boxTris(r.cr0, r.cr1, r.yf + 70, r.yb, r.F, r.F + 100)), 0.35, 0.35),
+      // the floor is NOT solid: it only moves the kill floor down to the room floor (and widens the kill box to the room),
+      // so a pill that falls off the counter disappears when it reaches the floor instead of being simulated forever
+      Object.assign(part('floor', quadTris([r.xl, r.yF, r.F], [r.xr, r.yF, r.F], [r.xr, r.yb, r.F], [r.xl, r.yb, r.F]), 0.4, 0.4), { solid: false }) ];
+    colKey = k; return colCache;
+  }
+  /* pills on the counter / floor stay where they land; to keep the sim fast only the newest 200 that have left the
+     machine are kept (oldest removed first) */
+  const MAXLOOSE = 200;
+  function janitor() {
+    const sim = FF.sim; if (!on || !sim || !M) return; const B = sim.bodies, cur = FF.BANK.cur, loose = [];
+    for (let i = 0; i < B.n; i++) { if (!B.alive[i]) continue; const w = FF.bankToW(cur, [B.px[i] * 1e3, B.py[i] * 1e3, B.pz[i] * 1e3]); if (w[2] < M.T + 25) loose.push(i); }
+    if (loose.length > MAXLOOSE) { loose.sort((a, b) => B.id[a] - B.id[b]); for (let j = 0; j < loose.length - MAXLOOSE; j++) B.alive[loose[j]] = 0; }
+  }
+  setInterval(janitor, 500);
   function drawEnv() {
     ensure(); if (!M) return;
     gl.uniform1i(U.uUnlit, 1); gl.depthMask(false); if (M.sky) draw(M.sky, I, [1, 1, 1], 1, false); gl.depthMask(true); gl.uniform1i(U.uUnlit, 0);
@@ -7581,8 +7615,8 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
   const btn = document.createElement('button'); btn.id = 'envBtn';
   const lab = () => { btn.textContent = on ? '🏠 Room' : '⬛ Room'; btn.title = on ? 'kitchen surroundings on (click to hide)' : 'kitchen surroundings off (click to show)'; };
   lab(); (document.getElementById('bar') || document.body).appendChild(btn);
-  btn.onclick = () => { on = !on; window.FFEnv.on = on; localStorage.setItem('ffEnv1', on ? '1' : '0'); lab(); };
-  window.FFEnv = { on, draw: drawEnv, room: null };
+  btn.onclick = () => { on = !on; window.FFEnv.on = on; localStorage.setItem('ffEnv1', on ? '1' : '0'); lab(); colKey = ''; if (FF.xpApply) FF.xpApply(); };
+  window.FFEnv = { on, draw: drawEnv, room: null, colliders };
 })();
 </script>
 <script id="ffTel">
