@@ -5707,9 +5707,12 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
   // learns the single-pill shadow, so a bare 3-pill load could leave nothing for the patient
   const loadOf = o => NURSE_LOAD;   // no calibration pills: the machine knows the pill from the database, nothing is sacrificed
   // the bank layout (slots on the collector manifold, rows turned 180 deg) always comes from the design in use
-  const bankLayout = o => { const b = (o && o.S && o.S.bank) || {}; return { cols: b.cols || 8, pitchX: b.pitchX || 50, pitchY: b.pitchY || 110, flip: Array.isArray(b.flip) ? b.flip.slice() : [], gaps: Array.isArray(b.gaps) ? b.gaps.slice() : [], fc: Array.isArray(b.fc) ? b.fc.slice() : [45.4, 116.4] }; };
+  // ... and the engineer's current bank layout wins when there is one (what is set up on the engineering side is the
+  // real machine hardware: rows, gaps, flips, pitch)
+  const bankLayout = o => { const b = (stash && stash.S && stash.S.bank) || (o && o.S && o.S.bank) || {}; return { cols: b.cols || 8, pitchX: b.pitchX || 50, pitchY: b.pitchY || 110, flip: Array.isArray(b.flip) ? b.flip.slice() : [], gaps: Array.isArray(b.gaps) ? b.gaps.slice() : [], fc: Array.isArray(b.fc) ? b.fc.slice() : [45.4, 116.4] }; };
   function genMachine(i, rx) {   // hardware = default design (or the engineer's own), one dispenser per prescribed med
     const o = clone(cfg.base === 'mine' && stash ? stash : defaultSetup()), meds = medsOf(i), p0 = o.S.pill || {};
+    if (stash && Array.isArray(stash.parts) && stash.parts.length) o.parts = clone(stash.parts);   // the collector manifold as placed on the engineering side
     const units = meds.map((m, k) => ({ med: m.med, rx: { dose: m.dose, sig: m.sig, rxNo: rx[k] && rx[k].rxNo }, pill: FF.mergePill(p0, m.pill), count: loadOf(o), snap: null, dustL: null }));
     o.S.bank = Object.assign(bankLayout(o), { n: units.length, cur: 0, units });
     o.S.pill = clone(units[0].pill); o.S.count = units[0].count; return o;
