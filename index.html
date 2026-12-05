@@ -3237,12 +3237,12 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
   cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (ptrs.size === 1) drag = { x: e.clientX, y: e.clientY, btn: e.button, shift: e.shiftKey }; else if (ptrs.size === 2) { drag = null; pinch = two(); } });
   cv.addEventListener('pointermove', e => { if (!ptrs.has(e.pointerId)) return; ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pinch && ptrs.size >= 2) { const p = two(); if (p.d > 1 && pinch.d > 1) cam.d = Math.max(30, Math.min(900, cam.d * pinch.d / p.d)); pan(p.x - pinch.x, p.y - pinch.y); pinch = p; return; }
+    if (pinch && ptrs.size >= 2) { const p = two(); if (p.d > 1 && pinch.d > 1) cam.d = Math.max(30, Math.min(3000, cam.d * pinch.d / p.d)); pan(p.x - pinch.x, p.y - pinch.y); pinch = p; return; }
     if (!drag) return; const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY;
     if (drag.btn === 0 && !drag.shift) orbit(dx, dy); else pan(dx, dy); });
   const up = e => { ptrs.delete(e.pointerId); pinch = null; if (ptrs.size === 1) { const [p] = ptrs.values(); drag = { x: p.x, y: p.y, btn: 0, shift: false }; } else drag = null; };
   cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
-  cv.addEventListener('wheel', e => { e.preventDefault(); cam.d = Math.max(30, Math.min(900, cam.d * Math.exp(e.deltaY * 0.001))); }, { passive: false });
+  cv.addEventListener('wheel', e => { e.preventDefault(); cam.d = Math.max(30, Math.min(3000, cam.d * Math.exp(e.deltaY * 0.001))); }, { passive: false });
   document.querySelectorAll('#mtabs button').forEach(b => b.onclick = () => { $('app').classList.toggle('m-res', b.dataset.mt === 'res'); document.querySelectorAll('#mtabs button').forEach(x => x.classList.toggle('on', x === b)); });
   // phones: start on the conveyor rather than the whole assembly (a small screen shows little at full zoom-out)
   if (matchMedia('(max-width:900px)').matches) PRESETS.iso.d = 200;
@@ -3253,7 +3253,7 @@ aside.r .stepH{color:#9cc3ff;border-color:#2a3446}
     const w = cv.clientWidth, h = cv.clientHeight, dpr = Math.min(devicePixelRatio || 1, 2);
     if (cv.width !== (w * dpr | 0) || cv.height !== (h * dpr | 0)) { cv.width = w * dpr | 0; cv.height = h * dpr | 0; }
     gl.viewport(0, 0, cv.width, cv.height); gl.clearColor(0.075, 0.085, 0.1, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    const eye = camPos(), VPw = m4.mul(m4.persp(0.7, w / h, 5, 3000), m4.look(eye, cam.t, [0, 0, 1]));
+    const eye = camPos(), VPw = m4.mul(m4.persp(0.7, w / h, 5, 8000), m4.look(eye, cam.t, [0, 0, 1]));
     // dispenser bank: the active dispenser is simulated in its own CAD coordinates; it is drawn at its slot in the bank
     const bo = bankOff(BANK.cur), Tb = bankMat(BANK.cur); const VP = m4.mul(VPw, Tb);
     gl.uniformMatrix4fv(U.uVP, false, VP); gl.uniform3fv(U.uCam, bankToL(BANK.cur, eye)); gl.uniform4f(U.uClip, 1, 0, 0, S.sectionX); gl.uniform1i(U.uClipOn, S.sectionOn ? 1 : 0);
