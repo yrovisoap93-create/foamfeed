@@ -6038,7 +6038,8 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
     const key = dose.prompt === 'take' && dose.req ? dose.idx + ':' + dose.req.t0 : null;
     if (key && key !== pv.key) { pv.key = key; pv.t0 = pv.clock + 1; pv.q = dish.pills[0] || null; pv.lifted = null; }   // the patient takes a moment to notice
     const t = pv.t0 == null ? -1 : pv.clock - pv.t0;
-    if (t >= PV_GRAB && pv.q && !pv.lifted) pv.lifted = pv.q;
+    if (t >= PV_GRAB && pv.q && !pv.lifted) { pv.lifted = pv.q;   // the patient picks the pill up: it leaves the simulation too
+      const s = FF.sim; if (s && pv.q.id != null) { const B = s.bodies; for (let i = 0; i < B.n; i++) if (B.alive[i] && B.id[i] === pv.q.id) B.alive[i] = 0; } }
     if (t > PV_END) pv.t0 = null;
     const cv = $('nzPt'); if (cv && (live || !cv.dataset.drawn)) { drawPatientVid(cv); cv.dataset.drawn = 1; }
     const st = $('nzPtSt'); if (st) { let cap = ''; if (live && pv.t0 != null) { cap = t < 0 ? 'looking at the pill in the dish' : ''; for (const [t1, s] of PV_CAP) if (t >= t1) cap = s; }
@@ -7604,12 +7605,16 @@ const GRAPH = ${JSON.stringify(save(), null, 1)};
       Object.assign(part('floor', quadTris([r.xl, r.yF, r.F], [r.xr, r.yF, r.F], [r.xr, r.yb, r.F], [r.xl, r.yb, r.F]), 0.4, 0.4), { solid: false }) ];
     colKey = k; return colCache;
   }
-  /* pills on the counter / floor stay where they land; to keep the sim fast only the newest 200 that have left the
-     machine are kept (oldest removed first) */
-  const MAXLOOSE = 200;
+  /* a pill that has been sitting on the countertop for more than 5 s (simulation time) is removed, so the counter does not
+     fill up with pills the sim keeps working on; at most 200 loose pills below the counter top either way */
+  const MAXLOOSE = 200, ONCOUNTER_S = 5, since = new Map();
   function janitor() {
-    const sim = FF.sim; if (!on || !sim || !M) return; const B = sim.bodies, cur = FF.BANK.cur, loose = [];
-    for (let i = 0; i < B.n; i++) { if (!B.alive[i]) continue; const w = FF.bankToW(cur, [B.px[i] * 1e3, B.py[i] * 1e3, B.pz[i] * 1e3]); if (w[2] < M.T + 25) loose.push(i); }
+    const sim = FF.sim; if (!on || !sim || !M) { since.clear(); return; } const B = sim.bodies, cur = FF.BANK.cur, loose = [], seen = new Set();
+    for (let i = 0; i < B.n; i++) { if (!B.alive[i]) continue; const w = FF.bankToW(cur, [B.px[i] * 1e3, B.py[i] * 1e3, B.pz[i] * 1e3]);
+      if (w[2] >= M.T + 25) continue; loose.push(i);
+      if (w[2] > M.T - 5 && w[0] > M.cr0 && w[0] < M.cr1 && w[1] > M.yf - 20 && w[1] < M.yb) { const id = B.id[i]; seen.add(id);
+        if (!since.has(id)) since.set(id, sim.t); else if (sim.t - since.get(id) > ONCOUNTER_S) { B.alive[i] = 0; since.delete(id); } } }
+    for (const id of since.keys()) if (!seen.has(id)) since.delete(id);
     if (loose.length > MAXLOOSE) { loose.sort((a, b) => B.id[a] - B.id[b]); for (let j = 0; j < loose.length - MAXLOOSE; j++) B.alive[loose[j]] = 0; }
   }
   setInterval(janitor, 500);
